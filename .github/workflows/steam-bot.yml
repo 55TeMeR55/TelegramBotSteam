@@ -1,0 +1,48 @@
+name: steam-bot
+
+on:
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: steam-bot
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install deps
+        run: pip install -r requirements.txt
+
+      - name: Run bot
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          STEAM_LANG: ${{ secrets.STEAM_LANG }}
+          STEAM_CC: ${{ secrets.STEAM_CC }}
+        run: python main.py --once
+
+      - name: Commit state
+        run: |
+          git config user.name "steam-bot"
+          git config user.email "steam-bot@users.noreply.github.com"
+          git add state
+          if git diff --cached --quiet; then
+            echo "state не изменился"
+          else
+            git commit -m "chore(state): сохранение после цикла"
+            git push
+          fi
