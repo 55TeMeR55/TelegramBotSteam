@@ -25,6 +25,7 @@ def load_dotenv(path: Path = ENV_FILE) -> None:
 
 
 def load_config() -> dict:
+    load_dotenv()
     cfg = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
     cfg["telegram_bot_token"] = os.environ.get("TELEGRAM_BOT_TOKEN", "")
     cfg["telegram_chat_id"] = os.environ.get("TELEGRAM_CHAT_ID", "")
