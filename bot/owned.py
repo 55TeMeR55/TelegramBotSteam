@@ -9,6 +9,18 @@ log = logging.getLogger("steambot")
 RESOLVE_URL = "https://api.steampowered.com/ISteamUser/ResolveVanityURL/v1"
 OWNED_URL = "https://api.steampowered.com/IPlayerService/GetOwnedGames/v1"
 WISHLIST_URL = "https://store.steampowered.com/wishlist/id/{slug}/wishlist/loadmore/"
+WISHLIST_API = "https://api.steampowered.com/IWishlistService/GetWishlist/v1"
+
+
+def wishlist_ids(steamid: int, key: str, session: requests.Session) -> set:
+    """Вишлист через официальный API. Пустой ответ — вишлист закрыт."""
+    try:
+        response = session.get(WISHLIST_API, params={"key": key, "steamid": steamid},
+                              timeout=30)
+        data = response.json().get("response", {})
+    except (requests.RequestException, ValueError):
+        return set()
+    return {int(appid) for appid in data.get("appids", [])}
 
 
 def steam_id(vanity: str, key: str, session: requests.Session) -> int | None:

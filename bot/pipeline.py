@@ -6,7 +6,7 @@ import time
 from .commands import handle
 from .filters import classify, classify_card, current_year, price_info
 from .messages import app_message, news_message, removal_message
-from .owned import full_wishlist, owned_games, steam_id
+from .owned import full_wishlist, owned_games, steam_id, wishlist_ids
 from .release import release_year
 from .wishlist import load_csv, stopgame_page
 
@@ -121,12 +121,17 @@ def seed_lists(bag, cfg: dict, steam) -> None:
 
     vanity = user_cfg.get("steam_vanity")
     key = user_cfg.get("steam_api_key") or cfg.get("steam_api_key")
-    if vanity and key and not bag.library():
+    if vanity and key:
         steamid = steam_id(vanity, key, steam.session)
         if steamid:
-            owned = owned_games(steamid, key, steam.session)
-            bag.set_library(owned)
-            log.info("library %s: %d games", vanity, len(owned))
+            if not bag.library():
+                owned = owned_games(steamid, key, steam.session)
+                bag.set_library(owned)
+                log.info("library %s: %d games", vanity, len(owned))
+            wish = wishlist_ids(steamid, key, steam.session)
+            if wish:
+                bag.set_steam_wishlist(wish)
+                log.info("wishlist %s via API: %d games", vanity, len(wish))
 
     for appid in bag.watch_seed()[: int(user_cfg.get("seed_news_per_run", 100))]:
         for news in steam.get_news(appid):
