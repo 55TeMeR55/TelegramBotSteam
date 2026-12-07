@@ -14,7 +14,7 @@ WISHLIST_URL = "https://store.steampowered.com/wishlist/id/{slug}/wishlist/loadm
 def steam_id(vanity: str, key: str, session: requests.Session) -> int | None:
     """Ник профиля (steamcommunity.com/id/<ник>) -> 64-битный steamid."""
     try:
-        response = session.get(RESOLVE_URL, params={"key": key, "vanityname": vanity,
+        response = session.get(RESOLVE_URL, params={"key": key, "vanityurl": vanity,
                                                     "returncomments": 1}, timeout=30)
         data = response.json().get("response", {})
     except (requests.RequestException, ValueError):
@@ -29,11 +29,12 @@ def owned_games(steamid: int, key: str, session: requests.Session) -> set:
     """appid всех игр в библиотеке."""
     try:
         response = session.get(OWNED_URL, params={"key": key, "steamid": steamid,
-                                                  "include_appinfo": 0}, timeout=60)
+                                                  "include_appinfo": 0,
+                                                  "include_played_free_games": 1}, timeout=60)
         data = response.json().get("response", {})
     except (requests.RequestException, ValueError):
         return set()
-    return {int(item["appid"]) for item in data.get("owned_games", [])}
+    return {int(item["appid"]) for item in data.get("games", [])}
 
 
 def wishlist_page(slug: str, session: requests.Session, page: int = 1) -> tuple:
