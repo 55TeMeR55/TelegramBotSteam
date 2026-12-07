@@ -1,4 +1,4 @@
-"""Клиент Steam: страницы поиска, карточки игр, RSS новостей, свежие релизы."""
+"""Клиент Steam: страницы поиска (все релизы), карточки игр, RSS, поиск по имени."""
 
 import html
 import json
@@ -15,11 +15,19 @@ DETAILS_URL = "https://store.steampowered.com/api/appdetails"
 STORESEARCH_URL = "https://store.steampowered.com/api/storesearch/"
 RSS_URL = "https://store.steampowered.com/feeds/news/app/{appid}/"
 
-# карточка результата поиска: appid + теги, потом заголовок
-CARD_RE = re.compile(r'data-ds-appid="(\d+)"[^>]*data-ds-itemkey="[^"]+"\s+data-ds-tagids="(\[[^\]]*\])"')
+TAG_RE = re.compile(r"<[^>]+>")
 TITLE_RE = re.compile(r'<span class="title">\s*(.*?)\s*</span>', re.S)
+RELEASE_RE = re.compile(r'<div class="search_released[^"]*">\s*(.*?)\s*</div>', re.S)
+PRICE_RE = re.compile(r'data-price-final="(\d+)"')
+DISCOUNT_RE = re.compile(r'data-discount="(\d+)"')
+TAGIDS_RE = re.compile(r'data-ds-tagids="(\[[^\]]*\])"')
+CAPSULE_RE = re.compile(r'src="(https://[^"]+capsule_231x87[^"]+)"')
 
 log = logging.getLogger("steambot.steam")
+
+
+def clean(text: str) -> str:
+    return html.unescape(TAG_RE.sub("", text or "")).strip()
 
 
 def chunks(items, size: int):
@@ -28,11 +36,29 @@ def chunks(items, size: int):
         yield items[start:start + size]
 
 
-def clean(text: str) -> str:
-    return html.unescape(TAG_RE.sub("", text or "")).strip()
-
-
-TAG_RE = re.compile(r"<[^>]+>")
+def parse_cards(body: str) -> list:
+    """Карточки страницы поиска: appid, название, дата релиза, цена, скидка, теги, картинка."""
+    cards = []
+    for part in body.split('data-ds-appid="')[1:]:
+        head = part.split('"', 1)[0]
+        if not head.isdigit():
+            continue
+        seg = part[:1600]
+        card = {"appid": int(head)}
+        title = TITLE_RE.search(seg)
+        card["title"] = html.unescape(clean(title.group(1))) if title else None
+        released = RELEASE_RE.search(seg)
+        card["released"] = html.unescape(clean(released.group(1))) if released else None
+        price = PRICE_RE.search(seg)
+        card["price_cents"] = int(price.group(1)) if price else None
+        discount = DISCOUNT_RE.search(seg)
+        card["discount"] = int(discount.group(1)) if discount else 0
+        tagids = TAGIDS_RE.search(seg)
+        card["tag_ids"] = json.loads(tagids.group(1)) if tagids else []
+        capsule = CAPSULE_RE.search(seg)
+        card["capsule"] = capsule.group(1) if capsule else None
+        cards.append(card)
+    return cards
 
 
 class SteamApi:
@@ -46,7 +72,6 @@ class SteamApi:
         self.sleep = sleep
         self.retries = retries
 
-    # --- низкоуровневый запрос -----------------------------------------
     def _get(self, url: str, params: dict, timeout: int = 60):
         for attempt in range(self.retries):
             try:
@@ -63,12 +88,13 @@ class SteamApi:
                 time.sleep(2 ** attempt)
         return None
 
-    # --- страницы поиска стора -----------------------------------------
-    def search_page(self, page: int, sort_by: str = "Released_DESC",
-                    tags: str | int | None = None, term: str | None = None,
-                    filter_type: str = "game") -> list:
-        """Одна страница результатов поиска: [{appid, title, tag_ids}]."""
-        params = {"count": 25, "page": int(page), "sort_by": sort_by, "filter": filter_type}
+    # --- страница результатов поиска ------------------------------------
+    def search_cards(self, start: int, sort_by: str = "Released_DESC",
+                     tags: str | int | None = None, term: str | None = None,
+                     filter_type: str = "game") -> list:
+        params = {"count": 25, "start": int(start), "numperpage": 25,
+                  "sort_by": sort_by, "filter": filter_type,
+                  "cc": self.cc, "l": self.lang}
         if tags is not None:
             params["tags"] = str(tags)
         if term:
@@ -76,28 +102,23 @@ class SteamApi:
         response = self._get(SEARCH_URL, params)
         if response is None:
             return []
-        body = response.content.decode("utf-8", "replace")
-        cards = [(int(m.group(1)), json.loads(m.group(2)))
-                 for m in CARD_RE.finditer(body)]
-        titles = [html.unescape(t) for t in TITLE_RE.findall(body)]
-        out = []
-        for i, (appid, tag_ids) in enumerate(cards):
-            out.append({
-                "appid": appid,
-                "title": titles[i] if i < len(titles) else None,
-                "tag_ids": tag_ids,
-            })
-        return out
+        return parse_cards(response.content.decode("utf-8", "replace"))
 
-    def scan(self, pages: int, **params) -> list:
-        """Несколько страниц поиска подряд."""
+    def crawl(self, start: int, pages: int, **params) -> tuple:
+        """pages страниц по 25 карточек, начиная с позиции start.
+        Возвращает (карточки, следующая позиция); позиция 0 означает конец списка."""
         found = []
-        for page in range(1, max(1, int(pages)) + 1):
-            found.extend(self.search_page(page, **params))
+        position = int(start)
+        for _ in range(max(0, int(pages))):
+            cards = self.search_cards(position, **params)
+            if not cards:
+                return found, 0
+            found.extend(cards)
+            position += 25
             time.sleep(self.sleep)
-        return found
+        return found, position
 
-    # --- свежие релизы на главной стора ---------------------------------
+    # --- свежие релизы на главной ---------------------------------------
     def featured_new_releases(self) -> list:
         response = self._get(FEATURED_URL, {"cc": self.cc, "l": self.lang})
         if response is None:
@@ -107,7 +128,11 @@ class SteamApi:
         except ValueError:
             return []
         items = payload.get("new_releases", {}).get("items", [])
-        return [{"appid": int(item["id"]), "title": item.get("name")}
+        return [{"appid": int(item["id"]), "title": item.get("name"),
+                 "price_cents": item.get("final_price"),
+                 "discount": item.get("discount_percent", 0),
+                 "capsule": item.get("small_capsule_image"),
+                 "released": None, "tag_ids": []}
                 for item in items if item.get("id")]
 
     # --- поиск по названию (для списка слежения) ------------------------
@@ -124,7 +149,6 @@ class SteamApi:
 
     # --- карточки игр ---------------------------------------------------
     def get_app_details(self, appids) -> dict:
-        """Карточки игр: {appid: data}. Steam не отдаёт несколько appid сразу."""
         result = {}
         for appid in appids:
             response = self._get(DETAILS_URL, {
@@ -142,7 +166,7 @@ class SteamApi:
             time.sleep(self.sleep)
         return result
 
-    # --- новости конкретной игры ----------------------------------------
+    # --- новости игры ---------------------------------------------------
     def get_news(self, appid: int, pagesize: int = 15) -> list:
         response = self._get(RSS_URL.format(appid=appid), {
             "cc": self.cc, "gl": self.cc, "filter": "news",

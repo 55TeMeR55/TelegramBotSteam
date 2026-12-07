@@ -39,6 +39,36 @@ def price_info(data: dict) -> tuple:
     return price / 100.0, overview.get("discount_percent")
 
 
+def classify_card(card: dict, cfg: dict, today_year: int) -> str | None:
+    """Быстрая проверка карточки страницы поиска: kind = old / remaster / None.
+
+    Дешёвый фильтр перед обращением к appdetails: имя, теги, год релиза, цена.
+    """
+    name = card.get("title") or ""
+    lowered = name.lower()
+
+    if any(word.lower() in lowered for word in cfg.get("blacklist_keywords", [])):
+        return None
+
+    if card.get("price_cents") in (0, None) and not cfg.get("include_free"):
+        return None
+
+    year = None
+    match = YEAR_RE.search(card.get("released") or "")
+    if match:
+        year = int(match.group(0))
+
+    tags = {int(t) for t in (card.get("tag_ids") or [])}
+    wanted = {int(t) for t in cfg.get("remake_tag_ids", KNOWN_TAGS)}
+    keyword_hit = any(word.lower() in lowered for word in cfg.get("remaster_keywords", []))
+
+    if tags & wanted or keyword_hit:
+        return "remaster"
+    if year is not None and year <= int(cfg.get("old_max_year", 2013)):
+        return "old"
+    return None
+
+
 def classify(appid: int, data: dict, cfg: dict, today_year: int,
             tag_ids: list | None = None) -> dict | None:
     """Возвращает карточку-хит или None. kind: old / remaster."""
@@ -78,7 +108,6 @@ def classify(appid: int, data: dict, cfg: dict, today_year: int,
     if max_price and price is not None and price > max_price:
         return None
 
-    # сигналы "ремастер / ремейк": тег стора + ключевые слова в названии
     tags = [int(t) for t in (tag_ids or [])]
     steam_tags = [KNOWN_TAGS[t] for t in tags if t in KNOWN_TAGS]
     wanted_tags = {int(t) for t in cfg.get("remake_tag_ids", KNOWN_TAGS)}
@@ -88,7 +117,7 @@ def classify(appid: int, data: dict, cfg: dict, today_year: int,
     keyword_hit = any(word.lower() in lowered for word in cfg.get("remaster_keywords", []))
 
     kinds = []
-    if year is not None and year <= today_year - int(cfg.get("min_age_years", 15)):
+    if year is not None and year <= int(cfg.get("old_max_year", 2013)):
         kinds.append("old")
     if matched_tags or keyword_hit:
         kinds.append("remaster")
@@ -109,7 +138,6 @@ def classify(appid: int, data: dict, cfg: dict, today_year: int,
         "released_str": (data.get("release_date") or {}).get("date"),
         "developer": ", ".join(data.get("developers") or []) or None,
         "steam_tags": matched_tags,
-        "all_tags": steam_tags,
     }
 
 
