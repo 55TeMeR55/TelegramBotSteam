@@ -1,10 +1,11 @@
-"""Один цикл бота: перебор Steam-стора -> карточки игр, слежение за списком, исчезновение из продажи."""
+"""Цикл бота: приём команд, перебор Steam, фильтры каждого пользователя, Telegram."""
 
 import logging
 import time
 
+from .commands import handle
 from .filters import classify, classify_card, current_year, price_info
-from .messages import app_message, news_message, price_message, removal_message
+from .messages import app_message, news_message, removal_message
 from .owned import full_wishlist, owned_games, steam_id
 from .release import release_year
 from .wishlist import load_csv, stopgame_page
@@ -14,27 +15,26 @@ log = logging.getLogger("steambot")
 DEFAULT_SOURCES = [{"sort_by": "Name_ASC"}, {"sort_by": "Released_DESC"}]
 
 
-def crawl_round(cfg: dict, state, steam, today_year: int) -> tuple:
-    """Перебор страниц поиска с сохранёнными позициями по каждому сортировщику.
+def merged(cfg: dict, settings: dict) -> dict:
+    """Глобальные настройки плюс overrides пользователя."""
+    merged = dict(cfg)
+    merged.update({k: v for k, v in settings.items() if v is not None})
+    return merged
 
-    Name_ASC проходит весь каталог Steam по алфавиту — только так видны игры,
-    выпущенные до 2014 года. Released_DESC даёт свежие релизы, где сидят
-    ремастеры и ремейки.
-    Возвращает (кандидаты, все просмотренные appid, все ли источники кончились).
-    """
+
+def crawl_round(cfg: dict, state, steam) -> list:
+    """Страницы поиска с позициями; возвращает все карточки этого цикла."""
     sources = cfg.get("crawl_sources") or DEFAULT_SOURCES
-    pages_left = int(cfg.get("crawl_pages_per_run", 120))
+    pages_left = int(cfg.get("crawl_pages_per_run", 90))
     burst_pages = int(cfg.get("burst_pages", 30))
     burst_pause = float(cfg.get("burst_pause", 35))
     cards = []
-    all_done = True
 
     for source in sources:
         sort_by = source["sort_by"]
         entry = state.crawl_entry(sort_by)
         if entry["done"]:
             continue
-        all_done = False
         while pages_left > 0:
             stopped = False
             for _ in range(min(burst_pages, pages_left)):
@@ -52,70 +52,116 @@ def crawl_round(cfg: dict, state, steam, today_year: int) -> tuple:
                 time.sleep(steam.sleep)
             if entry["done"] or pages_left <= 0:
                 break
-            # Steam обрывает перебор после ~30 страниц подряд, пауза его открывает
             if stopped:
                 log.info("Steam оборвал перебор на позиции %d, пауза %d сек",
                          entry["pos"], int(burst_pause))
             time.sleep(burst_pause)
-        break  # за цикл двигаем один источник, позиции идут ровно
-
-    seen = state.seen()
-    pending = set(state.pending())
-    candidates = []
-    for card in cards:
-        appid = card["appid"]
-        if appid in seen and appid not in pending:
-            continue
-        if classify_card(card, cfg, today_year):
-            candidates.append(card)
-    return candidates, [card["appid"] for card in cards], all_done
+        break  # за цикл двигаем один источник
+    return cards
 
 
-def verify(candidates: list, cfg: dict, steam, today_year: int) -> list:
-    """Кандидатов проверяем по настоящей карточке игры (тип, жанры, цена)."""
-    limit = int(cfg.get("verify_per_run", 200))
-    batch = candidates[:limit]
-    details = steam.get_app_details([card["appid"] for card in batch])
-    hits = []
-    for card in batch:
-        info = classify(card["appid"], details.get(card["appid"]), cfg, today_year,
-                       card.get("tag_ids"))
-        if info:
-            hits.append(info)
-    return hits
+def seed_lists(bag, cfg: dict, steam) -> None:
+    """Списки пользователя: вишлист Steam, stopgame, библиотека."""
+    user_cfg = merged(cfg, bag.settings())
+
+    csv_path = user_cfg.get("wishlist_csv")
+    if csv_path and not bag.data.get("csv_seeded"):
+        try:
+            items = load_csv(csv_path)
+        except OSError as exc:
+            log.warning("cannot read wishlist %s: %s", csv_path, exc)
+            items = []
+        bag.set_steam_wishlist([appid for appid, _ in items])
+        for appid, name in items:
+            if str(appid) not in bag.watched():
+                bag.remember_watched(appid, name)
+                bag.push_watch_seed([appid])
+        bag.data["csv_seeded"] = True
+        log.info("wishlist CSV: %d games", len(items))
+
+    slug = user_cfg.get("steam_wishlist_slug")
+    if slug and not bag.data.get("wl_seeded"):
+        items = full_wishlist(slug, steam.session)
+        bag.set_steam_wishlist([appid for appid, _ in items])
+        for appid, name in items:
+            if str(appid) not in bag.watched():
+                bag.remember_watched(appid, name or str(appid))
+                bag.push_watch_seed([appid])
+        bag.data["wl_seeded"] = True
+        log.info("wishlist %s: %d games", slug, len(items))
+
+    user = user_cfg.get("stopgame_user")
+    if user and not bag.data.get("sg_done"):
+        page = int(bag.data.get("sg_page", 1))
+        names = []
+        for _ in range(int(user_cfg.get("sg_pages_per_run", 10))):
+            page_names, has_next = stopgame_page(user, page, steam.session)
+            if not page_names:
+                bag.data["sg_done"] = True
+                break
+            names.extend(page_names)
+            page += 1
+            if not has_next:
+                bag.data["sg_done"] = True
+                break
+        bag.data["sg_page"] = page
+        if names:
+            bag.push_pending_names(names)
+
+    names = bag.pending_names()[: int(user_cfg.get("resolve_per_run", 60))]
+    for name in names:
+        for item in steam.find_by_name(name)[:1]:
+            appid = item["appid"]
+            bag.set_sg_wishlist([appid])
+            if str(appid) not in bag.watched():
+                bag.remember_watched(appid, item.get("title") or name)
+                bag.push_watch_seed([appid])
+    if names:
+        bag.pop_pending_names(len(names))
+
+    vanity = user_cfg.get("steam_vanity")
+    key = user_cfg.get("steam_api_key") or cfg.get("steam_api_key")
+    if vanity and key and not bag.library():
+        steamid = steam_id(vanity, key, steam.session)
+        if steamid:
+            owned = owned_games(steamid, key, steam.session)
+            bag.set_library(owned)
+            log.info("library %s: %d games", vanity, len(owned))
+
+    for appid in bag.watch_seed()[: int(user_cfg.get("seed_news_per_run", 100))]:
+        for news in steam.get_news(appid):
+            bag.add_news(appid, news["guid"])
+        bag.pop_watch_seed(appid)
 
 
-def annotate(hits: list, cfg: dict, state, steam, today_year: int) -> list:
-    """Пометки: вишлист Steam, библиотека, вишлист stopgame, год из Википедии."""
-    steam_wl = state.steam_wishlist()
-    sg_wl = state.sg_wishlist()
-    library = state.library()
-    wiki_budget = int(cfg.get("wiki_per_run", 40))
+def annotate(hits: list, bag, steam, today_year: int, budget: int) -> list:
+    """Пометки списков и год оригинального релиза из Википедии."""
+    steam_wl = bag.steam_wishlist()
+    sg_wl = bag.sg_wishlist()
+    library = bag.library()
 
     for info in hits:
         appid = info["appid"]
         badges = []
         if appid in steam_wl:
-            badges.append("💜 в вишлисте Steam")
+            badges.append("💜 in your Steam wishlist")
         if appid in library:
-            badges.append("✔ уже в библиотеке")
+            badges.append("✔ already in your library")
         if appid in sg_wl:
-            badges.append("🔶 в вишлисте stopgame")
+            badges.append("🔶 in your stopgame wishlist")
         info["badges"] = badges
 
-        if wiki_budget > 0 and info.get("year") is not None:
+        if budget > 0 and info.get("year") is not None:
             year, title = release_year(info["name"], steam.session, today_year)
             if year:
                 info["original_year"] = year
-                info["wiki_title"] = title
-            wiki_budget -= 1
+            budget -= 1
     return hits
 
 
-def send_app_hits(hits: list, cfg: dict, state, notifier, dry_run: bool) -> int:
-    """Самые старые игры — в начале. Повторы не отправляем, очередь не теряем."""
-    already = state.sent()
-    fresh = [h for h in hits if h["appid"] not in already]
+def send_hits(hits: list, bag, cfg: dict, notifier, chat_id, dry_run: bool) -> int:
+    """Сообщаем только о новых играх, старые — первыми."""
+    fresh = [h for h in hits if h["appid"] not in bag.sent()]
     ordered = sorted(fresh, key=lambda h: (h.get("year") or 9999, h["appid"]))
     limit = int(cfg.get("max_messages_per_run", 60))
     sent = 0
@@ -127,123 +173,32 @@ def send_app_hits(hits: list, cfg: dict, state, notifier, dry_run: bool) -> int:
 
     for index, info in enumerate(ordered):
         if sent >= limit:
-            state.push_pending([h["appid"] for h in ordered[index:]])
+            bag.push_pending([h["appid"] for h in ordered[index:]])
             break
-        if notifier.send(app_message(info), photo_url=info.get("header_image")):
-            state.mark_seen([info["appid"]])
-            state.mark_sent([info["appid"]])
-            state.pop_pending(info["appid"])
-            state.inc_sent()
+        if notifier.send(chat_id, app_message(info), photo_url=info.get("header_image")):
+            bag.mark_seen([info["appid"]])
+            bag.mark_sent([info["appid"]])
+            bag.pop_pending(info["appid"])
             sent += 1
         else:
-            state.push_pending([info["appid"]])
+            bag.push_pending([info["appid"]])
     return sent
 
 
-def seed_watchlist(cfg: dict, state, steam) -> None:
-    """Заполняем список слежения: CSV вишлиста Steam и вишлист stopgame."""
-    csv_path = cfg.get("wishlist_csv")
-    if csv_path and not state.steam_wishlist():
-        try:
-            items = load_csv(csv_path)
-        except OSError as exc:
-            log.warning("не могу прочитать вишлист %s: %s", csv_path, exc)
-            items = []
-        for appid, name in items:
-            state.set_steam_wishlist([appid])
-            if str(appid) not in state.watched():
-                state.remember_watched(appid, name)
-                state.push_watch_seed([appid])
-        state.data["csv_seeded"] = True
-        log.info("вишлист Steam из CSV: %d игр", len(items))
-
-    # публичный вишлист Steam перечитываем целиком один раз
-    slug = cfg.get("steam_wishlist_slug")
-    if slug and not state.data.get("wl_seeded"):
-        items = full_wishlist(slug, steam.session)
-        for appid, name in items:
-            state.set_steam_wishlist([appid])
-            if str(appid) not in state.watched():
-                state.remember_watched(appid, name or str(appid))
-                state.push_watch_seed([appid])
-        state.data["wl_seeded"] = True
-        log.info("вишлист Steam (%s): %d игр", slug, len(items))
-
-    # библиотека: steamid из ника профиля, потом owned games
-    key = cfg.get("steam_api_key")
-    vanity = cfg.get("steam_vanity")
-    if key and vanity and not state.library():
-        steamid = steam_id(vanity, key, steam.session)
-        if steamid:
-            owned = owned_games(steamid, key, steam.session)
-            state.set_library(owned)
-            state.data["library_steamid"] = steamid
-            log.info("библиотека Steam: %d игр", len(owned))
-
-    user = cfg.get("stopgame_user")
-    if user and not state.data.get("sg_done"):
-        page = int(state.data.get("sg_page", 1))
-        names = []
-        for _ in range(int(cfg.get("sg_pages_per_run", 10))):
-            page_names, has_next = stopgame_page(user, page, steam.session)
-            if not page_names:
-                state.data["sg_done"] = True
-                break
-            names.extend(page_names)
-            page += 1
-            if not has_next:
-                state.data["sg_done"] = True
-                break
-        state.data["sg_page"] = page
-        if names:
-            state.push_pending_names(names)
-
-    # имена из stopgame переводим в appid через поиск стора
-    names = state.pending_names()[: int(cfg.get("resolve_per_run", 60))]
-    for name in names:
-        for item in steam.find_by_name(name)[:1]:
-            appid = item["appid"]
-            state.set_sg_wishlist([appid])
-            if str(appid) not in state.watched():
-                state.remember_watched(appid, item.get("title") or name)
-                state.push_watch_seed([appid])
-    if names:
-        state.pop_pending_names(len(names))
-
-    # архив новостей помечаем прочитанным, чтобы не вывалить всё сразу
-    for appid in state.watch_seed()[: int(cfg.get("seed_news_per_run", 100))]:
-        for news in steam.get_news(appid):
-            state.add_news(appid, news["guid"])
-        state.pop_watch_seed(appid)
-
-    for appid in [int(a) for a in cfg.get("watched_appids", [])]:
-        if str(appid) not in state.watched():
-            state.remember_watched(appid, str(appid))
-            state.push_watch_seed([appid])
-
-
-def is_removal_news(title: str, keywords: list) -> bool:
-    lowered = title.lower()
-    return any(word.lower() in lowered for word in keywords)
-
-
-def sync_watched(cfg: dict, state, steam, notifier, dry_run: bool, budget: int) -> int:
-    """Слежение за списком: исчезновение из продажи и новости о снятии с продажи.
-
-    Игры перебираем по кругу, за цикл — watch_check_per_run игр.
-    """
-    watched = sorted(int(a) for a in state.watched())
+def sync_watched(bag, cfg: dict, steam, notifier, chat_id, dry_run: bool, budget: int) -> int:
+    """Слежение за списком пользователя: исчезновение из продажи и новости об этом."""
+    watched = sorted(int(a) for a in bag.watched())
     if not watched:
         return 0
 
-    per_run = int(cfg.get("watch_check_per_run", 200))
-    cursor = state.watch_cursor() % len(watched)
+    per_run = int(cfg.get("watch_check_per_run", 150))
+    cursor = bag.watch_cursor() % len(watched)
     batch = watched[cursor:cursor + per_run]
     if cursor + per_run > len(watched):
         batch += watched[:(cursor + per_run) % len(watched)]
-    state.set_watch_cursor((cursor + per_run) % len(watched))
+    bag.set_watch_cursor((cursor + per_run) % len(watched))
 
-    names = state.watched()
+    names = bag.watched()
     details = steam.get_app_details(batch)
     removal_words = cfg.get("removal_keywords", [])
     sent = 0
@@ -253,66 +208,49 @@ def sync_watched(cfg: dict, state, steam, notifier, dry_run: bool, budget: int) 
             break
         name = names.get(str(appid)) or str(appid)
         data = details.get(appid)
-        known = state.last_price(appid)
+        old_price, old_discount = bag.last_price(appid)
 
         if data is None:
-            # карточку Steam не отдаёт: игру сняли с продажи или скрыли
-            if known[0] is not None or known[1] is not None:
+            if cfg.get("notify_removal", True) and old_price is not None:
                 if dry_run:
-                    log.info("[dry-run] %s: карточка исчезла из Steam", name)
+                    log.info("[dry-run] %s: the Steam page is gone", name)
                     sent += 1
                     continue
-                if notifier.send(removal_message(name, appid, "card")):
-                    state.inc_sent()
+                if notifier.send(chat_id, removal_message(name, appid, "card")):
                     sent += 1
             continue
 
         price, discount = price_info(data)
-        old_price, old_discount = state.last_price(appid)
-
-        # цена пропала, но игра не бесплатная — больше не продаётся
-        if old_price is not None and price is None and not data.get("is_free"):
+        # ценник пропал, игра не бесплатная — сняли с продажи
+        if cfg.get("notify_removal", True) and old_price is not None \
+                and price is None and not data.get("is_free"):
             if dry_run:
-                log.info("[dry-run] %s: цена исчезла (было %s)", name, old_price)
+                log.info("[dry-run] %s: price gone (was %s)", name, old_price)
                 sent += 1
                 continue
-            if notifier.send(removal_message(name, appid, "price")):
-                state.inc_sent()
+            if notifier.send(chat_id, removal_message(name, appid, "price")):
                 sent += 1
 
-        # скидка изменилась — это тоже интересно списку
-        changed = old_price is not None and (
-            (discount and discount > 0 and discount != old_discount)
-            or (price is not None and price < old_price)
-        )
-        state.set_price(appid, price, discount)
-        if changed and sent < budget:
-            if dry_run:
-                log.info("[dry-run] цена %s: %s -> %s (скидка %s)",
-                         name, old_price, price, discount)
-                sent += 1
-                continue
-            if notifier.send(price_message(name, appid, old_price, price, discount)):
-                state.inc_sent()
-                sent += 1
+        bag.set_price(appid, price, discount)
 
-        # новости только про снятие с продажи
-        seen_news = state.news_seen(appid)
+        if not cfg.get("notify_news", True):
+            continue
+        seen_news = bag.news_seen(appid)
         for item in steam.get_news(appid):
             if sent >= budget:
                 break
             if item["guid"] in seen_news:
                 continue
-            if not is_removal_news(item["title"], removal_words):
-                state.add_news(appid, item["guid"])
+            lowered = item["title"].lower()
+            if not any(word.lower() in lowered for word in removal_words):
+                bag.add_news(appid, item["guid"])
                 continue
             if dry_run:
-                log.info("[dry-run] снятие с продажи %s: %s", name, item["title"])
+                log.info("[dry-run] delisting %s: %s", name, item["title"])
                 sent += 1
                 continue
-            if notifier.send(news_message(f"{name} — снятие с продажи", item)):
-                state.add_news(appid, item["guid"])
-                state.inc_sent()
+            if notifier.send(chat_id, news_message(name, item)):
+                bag.add_news(appid, item["guid"])
                 sent += 1
     return sent
 
@@ -320,34 +258,87 @@ def sync_watched(cfg: dict, state, steam, notifier, dry_run: bool, budget: int) 
 def run_cycle(cfg: dict, state, steam, notifier, dry_run: bool = False) -> dict:
     today_year = current_year()
     limit = int(cfg.get("max_messages_per_run", 60))
-    summary = {"cards": 0, "candidates": 0, "hits": 0, "sent": 0}
+    summary = {"cards": 0, "checked": 0, "hits": 0, "sent": 0, "users": 0}
 
-    candidates, crawled, all_done = crawl_round(cfg, state, steam, today_year)
-    summary["cards"] = len(crawled)
-    summary["candidates"] = len(candidates)
+    # 1. команды пользователей
+    if not dry_run:
+        updates, offset = notifier.get_updates(state.update_offset())
+        for update in updates:
+            chat_id = str((update.get("message") or {}).get("chat", {}).get("id", ""))
+            reply = handle(update, state, notifier)
+            if reply and chat_id:
+                notifier.send(chat_id, reply)
+        if updates:
+            state.set_update_offset(offset)
+        # владелец репозитория подписывается автоматически, настройки из config.json
+        owner = cfg.get("telegram_chat_id")
+        if owner:
+            state.migrate(owner)
+            bag = state.bag(owner)
+            if not bag.settings():
+                bag.update_settings({key: cfg[key] for key in
+                                     ("old_max_year", "remaster_keywords", "remake_tag_ids",
+                                      "blacklist_keywords", "interest_genres", "exclude_genres",
+                                      "include_free", "include_dlc", "steam_vanity",
+                                      "steam_wishlist_slug", "stopgame_user", "wishlist_csv",
+                                      "removal_keywords") if cfg.get(key)})
 
-    hits = verify(candidates, cfg, steam, today_year)
-    summary["hits"] = len(hits)
-    annotate(hits, cfg, state, steam, today_year)
-    sent = send_app_hits(hits, cfg, state, notifier, dry_run)
-    summary["sent"] += sent
+    bags = state.bags()
+    summary["users"] = len(bags)
 
-    seed_watchlist(cfg, state, steam)
-    summary["sent"] += sync_watched(cfg, state, steam, notifier, dry_run,
-                                    max(0, limit - sent))
+    # 2. общий перебор каталога
+    cards = crawl_round(cfg, state, steam)
+    summary["cards"] = len(cards)
+
+    # 3. кандидатов по всем пользователям проверяем один раз
+    candidate_ids = set()
+    per_user = {}
+    for chat_id, bag in bags.items():
+        user_cfg = merged(cfg, bag.settings())
+        seen = bag.seen()
+        hits_ids = {card["appid"] for card in cards
+                    if card["appid"] not in seen and classify_card(card, user_cfg, today_year)}
+        per_user[chat_id] = hits_ids
+        candidate_ids.update(hits_ids)
+
+    batch = list(candidate_ids)[: int(cfg.get("verify_per_run", 120))]
+    details = steam.get_app_details(batch)
+    summary["checked"] = len(batch)
+    tags_by_appid = {card["appid"]: card.get("tag_ids") for card in cards}
+
+    # 4. сообщения каждому
+    for chat_id, bag in bags.items():
+        user_cfg = merged(cfg, bag.settings())
+        hits = []
+        for appid in per_user[chat_id]:
+            if appid not in details:
+                continue
+            info = classify(appid, details[appid], user_cfg, today_year, tags_by_appid.get(appid))
+            if info:
+                hits.append(info)
+        annotate(hits, bag, steam, today_year, int(user_cfg.get("wiki_per_run", 40)))
+        sent = send_hits(hits, bag, user_cfg, notifier, chat_id, dry_run)
+        summary["sent"] += sent
+        summary["hits"] += len(hits)
+
+        if not dry_run:
+            seed_lists(bag, cfg, steam)
+            summary["sent"] += sync_watched(bag, user_cfg, steam, notifier, chat_id,
+                                            dry_run, max(0, limit - sent))
+            hit_ids = {h["appid"] for h in hits}
+            pending = set(bag.pending())
+            bag.mark_seen([a for a in (c["appid"] for c in cards)
+                           if a not in hit_ids and a not in pending])
 
     if not dry_run:
-        hit_ids = {h["appid"] for h in hits}
-        pending = set(state.pending())
-        state.mark_seen([a for a in crawled if a not in hit_ids and a not in pending])
-        if all_done:
+        if state.all_crawls_done():
             state.finish_round()
+        state.inc_sent(summary["sent"])
         state.mark_run()
         state.save()
 
     progress = {key: entry["pos"] for key, entry in state.data.get("crawls", {}).items()}
-    log.info("карточек просмотрено: %d, кандидатов: %d, хитов: %d, отправлено: %d, "
-             "позиции: %s, проходов: %d, слежение: %d игр",
-             summary["cards"], summary["candidates"], summary["hits"], summary["sent"],
-             progress, int(state.data.get("crawl_rounds", 0)), len(state.watched()))
+    log.info("cards %d, checked %d, hits %d, sent %d, users %d, positions %s, rounds %d",
+             summary["cards"], summary["checked"], summary["hits"], summary["sent"],
+             summary["users"], progress, int(state.data.get("crawl_rounds", 0)))
     return summary

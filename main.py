@@ -17,7 +17,7 @@ from bot.messages import app_message
 from bot.pipeline import run_cycle
 from bot.steamapi import SteamApi
 from bot.storage import StateStore
-from bot.telegram import TelegramNotifier
+from bot.telegram import TelegramBot
 
 
 def setup_logging(verbose: bool) -> None:
@@ -72,7 +72,7 @@ def main() -> None:
 
     if not args.dry_run:
         validate(cfg)
-    notifier = TelegramNotifier(cfg["telegram_bot_token"], cfg["telegram_chat_id"])
+    notifier = TelegramBot(cfg["telegram_bot_token"])
 
     if args.loop:
         while True:

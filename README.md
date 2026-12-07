@@ -1,103 +1,104 @@
-# Steam-бот: ремастеры, ремейки и старые игры → Telegram
+# Steam legacy games bot (Telegram)
 
-Бот перебирает Steam-стор и пишет в Telegram:
-ремастеры и ремейки за всю историю, старые игры (до 2014 года) — по одному разу,
-а также новости и скидки по играм из списка слежения (вишлисты).
-Работает на GitHub Actions по расписанию, сервер не нужен.
+The bot crawls the whole Steam catalog and messages Telegram chats about:
+remasters and remakes from all time, legacy games (released up to a chosen year,
+once each), delisting of games from a user's wishlist, and the original release
+year from Wikipedia. It runs on GitHub Actions — no server needed.
 
-## Как бот находит игры
+Every person who writes to the bot gets their own profile: their own lists,
+own filters, own message counters. All messages are in English.
 
-Steam больше не отдаёт публичный список всех приложений (`ISteamApps/GetAppList`
-закрыт, `IStoreService/GetAppList` требует ключа разработчика), поэтому бот
-читает страницы поиска стора. Одна страница (25 карточек) содержит appid,
-название, дату релиза, цену, скидку, теги и картинку — этого достаточно для
-фильтра, отдельных запросов к API не нужно.
+## Commands (send to the bot)
 
-Перебор идёт по двум сортировщикам, позиции сохраняются в `state/state.json`:
+| command | meaning |
+|---|---|
+| `/start`, `/help` | command list |
+| `/wishlist <link>` | your public Steam wishlist, e.g. `store.steampowered.com/wishlist/id/name` |
+| `/stopgame <name>` | your stopgame.ru wishlist owner name |
+| `/library <profile link>` | marks games you own (needs `STEAM_API_KEY` secret) |
+| `/years 2013` | games released up to this year count as legacy |
+| `/keywords remaster, remake` | words that mark a remaster |
+| `/price 15` | max price in $, `0` = any |
+| `/free off` | skip free-to-play games |
+| `/dlc on` | include DLC |
+| `/news on` | delisting news for your lists |
+| `/remove off` | switch off "removed from sale" alerts |
+| `/status` | what the bot knows about you |
+| `/stop` | unsubscribe |
 
-1. `Released_DESC` — страницы по дате релиза, от новых к старым. Здесь
-   свежие релизы, все ремастеры и ремейки (их даты релиза — последние годы).
-   Список обрывается примерно на 2015 году.
-2. `Name_ASC` — алфавитный перебор всех приложений Steam. Только так
-   находятся игры, выпущенные до 2014 года: они лежат далеко по дате релиза,
-   но в алфавитном порядке идут среди всех остальных.
+Message format: name, kind (legacy / remaster), badges (💜 Steam wishlist,
+✔ in library, 🔶 stopgame wishlist), Steam release year, original release year,
+tags, genres, price, developer, publisher, the Steam description, link.
 
-Правила (`classify_card`):
-- в названии есть слово из `remaster_keywords` или карточка помечена тегом
-  из `remake_tag_ids` (Remake = 5708, Classic = 1693, Nostalgia = 14720) →
-  сообщение «♻️ Ремастер / ремейк», год любой;
-- год релиза ≤ `old_max_year` (2013) → сообщение «🕹️ Старая игра», один раз;
-- дальше кандидат проверяется по настоящей карточке игры (`appdetails`):
-  тип `game`, жанры, цена, чёрный список — чтобы не присылать DLC, гайды и софт.
+## How the catalog is crawled
 
-Когда оба перебора доходят до конца, позиции сбрасываются и начинается
-новый полный проход: так бот замечает игры, которые появились в Steam позже,
-в том числе старые, добавленные недавно.
+Steam no longer publishes the full app list (`ISteamApps/GetAppList` is closed,
+`IStoreService/GetAppList` needs a developer key), so the bot reads store search
+pages. Each page (25 cards) carries appid, name, release date, price, discount,
+tags and the image. Pagination is stored in `state/state.json`.
 
-## Список слежения
+Two orders are crawled in turns, positions persist between cycles:
+1. `Name_ASC` — alphabetical, the whole catalog. Only this reaches games released
+   before 2014; the release-date listing stops around 2015.
+2. `Released_DESC` — newest releases, where remasters and remakes live.
 
-- `data/wishlist.csv` — экспорт вишлиста Steam (колонки `game,id`),
-  бот читает appid напрямую;
-- вишлист пользователя stopgame.ru (`stopgame_user`) — имена игр
-  переводятся в appid через поиск стора, по частям за несколько циклов;
-- `watched_appids` и `watched_searches` в `config.json` — то, что прописано вручную.
+Steam blocks the crawler after ~30 pages, so the crawl runs in bursts of 30
+pages with a pause, `burst_pages` and `burst_pause` in `config.json`.
 
-По играм списка слежения бот присылает новости (Steam RSS) и сообщения
-об изменении цены/скидки. Первое измерение цены только записывается,
-сообщений не шлёт.
+Rules: a title containing a remaster keyword, or a card tagged
+Remake (5708) / Classic (1693) / Nostalgia (14720) → remaster message; release
+year ≤ `old_max_year` → legacy message, once. A candidate is then checked against
+the real store page (type `game`, genres, price, blacklist), so DLC, guides and
+software are not sent. Sent games are remembered per user and never repeated.
 
-## Настройка Telegram
+## Lists and delisting watch
 
-1. Заведи бота у [@BotFather](https://t.me/BotFather) → получи токен.
-2. Напиши этому боту любое сообщение (`/start`).
-3. Узнай chat id: открой `https://api.telegram.org/bot<токен>/getUpdates`
-   и посмотри `chat.id`.
+For each user the bot keeps: Steam wishlist (from a public wishlist link, read
+page by page; a CSV export sent as a file in chat also works), stopgame wishlist
+(names resolved to appids through store search), and the Steam library. It
+reports:
+* 🚫 the Steam page of a wishlisted game is gone;
+* 🚫 the price disappeared while the game is not free;
+* 📉 store news whose title mentions removal (removed, no longer, delist, …).
 
-## Локальный запуск
+## Running
 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\activate
 pip install -r requirements.txt
-Copy-Item .env.example .env      # впиши токен и chat id
-python main.py --probe 4200960   # проверить фильтры на своей игре
-python main.py --once --dry-run  # цикл без отправки
-python main.py --once            # цикл с отправкой
+Copy-Item .env.example .env      # fill in the token
+python main.py --probe 4200960   # filters on one game
+python main.py --once --dry-run  # cycle without sending
+python main.py --once            # cycle with sending
 ```
 
 ## GitHub Actions
 
-1. Запуши этот код в репозиторий.
-2. Secrets репозитория: `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`.
-3. Workflow `/.github/workflows/steam-bot.yml` запускается каждые 30 минут,
-   исполняет `python main.py --once` и коммитит состояние обратно
-   (нужен permission `contents: write`, он прописан).
+1. Push this code to a repository.
+2. Secrets: `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` (the owner's chat, auto-
+   subscribed), optional `STEAM_API_KEY` for library detection.
+3. `.github/workflows/steam-bot.yml` runs `python main.py --once` every 10 minutes
+   and commits the state back (`contents: write` permission is set).
 
-**Важно:** на бесплатном плане расписание для приватных репозиториев
-выполняется примерно раз в сутки. Чтобы цикл шёл каждые 30 минут,
-репозиторий должен быть публичным (секреты при этом остаются скрытыми).
+Scheduled runs for private repositories on the free plan run about once a day;
+make the repository public for the 10-minute schedule. "Run workflow" starts a
+cycle outside the schedule.
 
-Кнопка "Run workflow" запускает цикл вне расписания.
+## Configuration (`config.json`)
 
-## Настройки (`config.json`)
+Global defaults; each user can override them with commands.
+`old_max_year`, `remake_tag_ids`, `remaster_keywords`, `blacklist_keywords`,
+`interest_genres`, `exclude_genres`, `include_free`, `include_dlc`,
+`max_price_usd`, `crawl_sources`, `crawl_pages_per_run`, `burst_pages`,
+`burst_pause`, `verify_per_run`, `max_messages_per_run`, `watch_check_per_run`,
+`seed_news_per_run`, `resolve_per_run`, `sg_pages_per_run`, `wiki_per_run`,
+`removal_keywords`, `request_sleep`.
 
-| ключ | смысл |
-|---|---|
-| `old_max_year` | год, до которого игры считаются старыми (2013) |
-| `crawl_sources` | переборы: `Released_DESC` (свежие релизы) и `Name_ASC` (весь каталог) |
-| `crawl_pages_per_run` | страниц поиска за цикл (25 карточек на страницу) |
-| `remake_tag_ids` | steam-теги ремастеров: 5708, 1693, 14720 |
-| `remaster_keywords` | слова в названии, по которым помечаем ремастер |
-| `blacklist_keywords` | что игнорировать (гайды, саундтреки, наборы, демки) |
-| `interest_genres` / `exclude_genres` | жанровый фильтр при проверке карточки |
-| `include_dlc`, `include_free`, `max_price_usd` | цена и тип карточки |
-| `verify_per_run` | сколько карточек проверять через `appdetails` за цикл |
-| `max_messages_per_run` | сколько сообщений слать за цикл |
-| `watch_check_per_run` | сколько игр слежения проверять за цикл (по кругу) |
-| `sg_pages_per_run`, `resolve_per_run`, `seed_news_per_run` | бюджет разбора вишлиста stopgame |
-| `stopgame_user`, `wishlist_csv` | откуда брать вишлисты |
+Per-user settings live in `state/state.json` under `users`: lists (gzip + base64
+appid lists), settings, news ids, last prices, message counters.
 
-## Переменные окружения
+## Environment
 
-`TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `STEAM_LANG` (english/russian),
-`STEAM_CC` (US/ru — валюта цен).
+`TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `STEAM_API_KEY` (optional),
+`STEAM_LANG` (english/russian), `STEAM_CC` (US/ru — price currency).
