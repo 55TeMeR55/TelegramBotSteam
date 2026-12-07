@@ -66,3 +66,15 @@ def price_message(name: str, appid: int, old_price, new_price, discount: int) ->
         lines.append(f"🔥 скидка {discount}%")
     lines.append(f"🔗 {app_url(appid)}")
     return "\n".join(lines)
+
+
+def removal_message(name: str, appid: int, reason: str) -> str:
+    """Игра из списка желаемого исчезла из продажи."""
+    if reason == "card":
+        lines = [f"🚫 <b>{html.escape(name)}</b> — карточка исчезла из Steam",
+                 "игру сняли с продажи или скрыли из стора"]
+    else:
+        lines = [f"🚫 <b>{html.escape(name)}</b> — игра больше не продаётся",
+                 "ценник с карточки пропал"]
+    lines.append(f"🔗 {app_url(appid)}")
+    return "\n".join(lines)
