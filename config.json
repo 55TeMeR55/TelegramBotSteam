@@ -2,19 +2,13 @@
   "old_max_year": 2013,
   "remake_tag_ids": [5708, 1693, 14720],
   "crawl_sources": [
-    {"sort_by": "Released_DESC"},
-    {"sort_by": "Name_ASC"}
+    {"sort_by": "Name_ASC"},
+    {"sort_by": "Released_DESC"}
   ],
-  "crawl_pages_per_run": 20,
-  "verify_per_run": 60,
-  "max_messages_per_run": 20,
-  "watch_check_per_run": 100,
-  "seed_news_per_run": 60,
-  "resolve_per_run": 40,
-  "sg_pages_per_run": 5,
-  "stopgame_user": "Chemiker",
-  "wishlist_csv": "data/wishlist.csv",
-  "request_sleep": 0.25,
+  "crawl_pages_per_run": 60,
+  "verify_per_run": 120,
+  "max_messages_per_run": 40,
+  "request_sleep": 0.15,
   "interest_genres": [
     "Action",
     "Adventure",
@@ -89,8 +83,5 @@
   ],
   "include_free": false,
   "include_dlc": false,
-  "max_price_usd": null,
-  "watched_appids": [],
-  "watched_searches": [],
-  "max_news_per_app": 5
+  "max_price_usd": null
 }
