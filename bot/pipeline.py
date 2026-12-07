@@ -5,6 +5,8 @@ import time
 
 from .filters import classify, classify_card, current_year, price_info
 from .messages import app_message, news_message, price_message, removal_message
+from .owned import full_wishlist, owned_games, steam_id
+from .release import release_year
 from .wishlist import load_csv, stopgame_page
 
 log = logging.getLogger("steambot")
@@ -83,9 +85,38 @@ def verify(candidates: list, cfg: dict, steam, today_year: int) -> list:
     return hits
 
 
+def annotate(hits: list, cfg: dict, state, steam, today_year: int) -> list:
+    """Пометки: вишлист Steam, библиотека, вишлист stopgame, год из Википедии."""
+    steam_wl = state.steam_wishlist()
+    sg_wl = state.sg_wishlist()
+    library = state.library()
+    wiki_budget = int(cfg.get("wiki_per_run", 40))
+
+    for info in hits:
+        appid = info["appid"]
+        badges = []
+        if appid in steam_wl:
+            badges.append("💜 в вишлисте Steam")
+        if appid in library:
+            badges.append("✔ уже в библиотеке")
+        if appid in sg_wl:
+            badges.append("🔶 в вишлисте stopgame")
+        info["badges"] = badges
+
+        if wiki_budget > 0 and info.get("year") is not None:
+            year, title = release_year(info["name"], steam.session, today_year)
+            if year:
+                info["original_year"] = year
+                info["wiki_title"] = title
+            wiki_budget -= 1
+    return hits
+
+
 def send_app_hits(hits: list, cfg: dict, state, notifier, dry_run: bool) -> int:
-    """Самые старые игры — в начале. Очередь на следующий запуск не теряем."""
-    ordered = sorted(hits, key=lambda h: (h.get("year") or 9999, h["appid"]))
+    """Самые старые игры — в начале. Повторы не отправляем, очередь не теряем."""
+    already = state.sent()
+    fresh = [h for h in hits if h["appid"] not in already]
+    ordered = sorted(fresh, key=lambda h: (h.get("year") or 9999, h["appid"]))
     limit = int(cfg.get("max_messages_per_run", 60))
     sent = 0
 
@@ -100,6 +131,7 @@ def send_app_hits(hits: list, cfg: dict, state, notifier, dry_run: bool) -> int:
             break
         if notifier.send(app_message(info), photo_url=info.get("header_image")):
             state.mark_seen([info["appid"]])
+            state.mark_sent([info["appid"]])
             state.pop_pending(info["appid"])
             state.inc_sent()
             sent += 1
@@ -118,10 +150,34 @@ def seed_watchlist(cfg: dict, state, steam) -> None:
             log.warning("не могу прочитать вишлист %s: %s", csv_path, exc)
             items = []
         for appid, name in items:
+            state.set_steam_wishlist([appid])
             if str(appid) not in state.watched():
                 state.remember_watched(appid, name)
                 state.push_watch_seed([appid])
         state.data["csv_seeded"] = True
+
+    # публичный вишлист Steam перечитываем целиком один раз
+    slug = cfg.get("steam_wishlist_slug")
+    if slug and not state.data.get("wl_seeded"):
+        items = full_wishlist(slug, steam.session)
+        for appid, name in items:
+            state.set_steam_wishlist([appid])
+            if str(appid) not in state.watched():
+                state.remember_watched(appid, name or str(appid))
+                state.push_watch_seed([appid])
+        state.data["wl_seeded"] = True
+        log.info("вишлист Steam (%s): %d игр", slug, len(items))
+
+    # библиотека: steamid из ника профиля, потом owned games
+    key = cfg.get("steam_api_key")
+    vanity = cfg.get("steam_vanity")
+    if key and vanity and not state.library():
+        steamid = steam_id(vanity, key, steam.session)
+        if steamid:
+            owned = owned_games(steamid, key, steam.session)
+            state.set_library(owned)
+            state.data["library_steamid"] = steamid
+            log.info("библиотека Steam: %d игр", len(owned))
 
     user = cfg.get("stopgame_user")
     if user and not state.data.get("sg_done"):
@@ -146,6 +202,7 @@ def seed_watchlist(cfg: dict, state, steam) -> None:
     for name in names:
         for item in steam.find_by_name(name)[:1]:
             appid = item["appid"]
+            state.set_sg_wishlist([appid])
             if str(appid) not in state.watched():
                 state.remember_watched(appid, item.get("title") or name)
                 state.push_watch_seed([appid])
@@ -270,6 +327,7 @@ def run_cycle(cfg: dict, state, steam, notifier, dry_run: bool = False) -> dict:
 
     hits = verify(candidates, cfg, steam, today_year)
     summary["hits"] = len(hits)
+    annotate(hits, cfg, state, steam, today_year)
     sent = send_app_hits(hits, cfg, state, notifier, dry_run)
     summary["sent"] += sent
 

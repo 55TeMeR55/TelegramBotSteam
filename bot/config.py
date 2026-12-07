@@ -31,6 +31,7 @@ def load_config() -> dict:
     cfg["telegram_chat_id"] = os.environ.get("TELEGRAM_CHAT_ID", "")
     cfg["steam_lang"] = os.environ.get("STEAM_LANG", "english")
     cfg["steam_cc"] = os.environ.get("STEAM_CC", "US")
+    cfg["steam_api_key"] = os.environ.get("STEAM_API_KEY", cfg.get("steam_api_key", ""))
     return cfg
 
 

@@ -30,6 +30,10 @@ def decode_ids(blob: str) -> set:
 def _empty() -> dict:
     return {
         "seen_b64": "",          # appid, про которые уже всё известно
+        "sent_b64": "",          # appid, сообщения о которых уже отправлены
+        "steam_wl_b64": "",      # вишлист Steam
+        "sg_wl_b64": "",         # вишлист stopgame
+        "library_b64": "",       # библиотека Steam
         "crawls": {},            # sort_by -> {pos, done}: позиции перебора Steam
         "crawl_rounds": 0,       # сколько полных проходов сделано
         "pending": [],           # appid с хитом, сообщение не отправлено
@@ -67,6 +71,32 @@ class StateStore:
     def unmark_seen(self, appids) -> None:
         drop = {int(i) for i in appids}
         self.data["seen_b64"] = encode_ids(self.seen() - drop)
+
+    # --- уже отправленные игры (защита от повторов) -----------------------
+    def sent(self) -> set:
+        return decode_ids(self.data.get("sent_b64", ""))
+
+    def mark_sent(self, appids) -> None:
+        self.data["sent_b64"] = encode_ids(self.sent() | {int(i) for i in appids})
+
+    # --- списки, по которым ставятся пометки ------------------------------
+    def steam_wishlist(self) -> set:
+        return decode_ids(self.data.get("steam_wl_b64", ""))
+
+    def set_steam_wishlist(self, appids) -> None:
+        self.data["steam_wl_b64"] = encode_ids(self.steam_wishlist() | {int(i) for i in appids})
+
+    def sg_wishlist(self) -> set:
+        return decode_ids(self.data.get("sg_wl_b64", ""))
+
+    def set_sg_wishlist(self, appids) -> None:
+        self.data["sg_wl_b64"] = encode_ids(self.sg_wishlist() | {int(i) for i in appids})
+
+    def library(self) -> set:
+        return decode_ids(self.data.get("library_b64", ""))
+
+    def set_library(self, appids) -> None:
+        self.data["library_b64"] = encode_ids({int(i) for i in appids})
 
     # --- перебор истории -------------------------------------------------
     def crawl_entry(self, sort_by: str) -> dict:

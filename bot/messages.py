@@ -17,13 +17,20 @@ def app_url(appid: int) -> str:
 def app_message(info: dict) -> str:
     lines = [f"<b>{html.escape(info['name'])}</b>", KIND_LABEL[info["kind"]]]
 
+    badges = info.get("badges")
+    if badges:
+        lines.append("  ·  ".join(badges))
+
     if info.get("year"):
         if info.get("age_years") and info["age_years"] > 1:
-            lines.append(f"📅 Релиз: {info['year']} г. ({info['age_years']} лет назад)")
+            lines.append(f"📅 В Steam: {info['year']} г. ({info['age_years']} лет назад)")
         else:
-            lines.append(f"📅 Релиз: {info['year']} г.")
+            lines.append(f"📅 В Steam: {info['year']} г.")
     elif info.get("released_str"):
         lines.append(f"📅 {html.escape(clean(info['released_str']))}")
+
+    if info.get("original_year"):
+        lines.append(f"🌐 Оригинальный релиз: {info['original_year']} г.")
 
     tags = info.get("steam_tags")
     if tags:
@@ -42,6 +49,13 @@ def app_message(info: dict) -> str:
 
     if info.get("developer"):
         lines.append("👷 " + html.escape(clean(info["developer"])))
+
+    if info.get("publisher"):
+        lines.append("🏤 Издатель: " + html.escape(clean(info["publisher"])))
+
+    blurb = info.get("blurb")
+    if blurb:
+        lines.append("📝 " + html.escape(blurb))
 
     lines.append(f"🔗 {app_url(info['appid'])}")
     return "\n".join(lines)

@@ -3,6 +3,8 @@
 import re
 from datetime import datetime, timezone
 
+from .steamapi import clean
+
 YEAR_RE = re.compile(r"(19|20)\d{2}")
 
 # Steam-теги стора: id -> человекочитаемое имя
@@ -137,7 +139,9 @@ def classify(appid: int, data: dict, cfg: dict, today_year: int,
         "header_image": data.get("header_image"),
         "released_str": (data.get("release_date") or {}).get("date"),
         "developer": ", ".join(data.get("developers") or []) or None,
+        "publisher": ", ".join(data.get("publishers") or []) or None,
         "steam_tags": matched_tags,
+        "blurb": clean(data.get("short_description") or data.get("about_the_game") or "")[:280],
     }
 
 
