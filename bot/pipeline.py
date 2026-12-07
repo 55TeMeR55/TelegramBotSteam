@@ -33,6 +33,8 @@ def crawl_round(cfg: dict, state, steam, today_year: int) -> tuple:
         for _ in range(pages_left):
             batch = steam.search_cards(entry["pos"], sort_by=sort_by,
                                        filter_type=source.get("filter", "game"))
+            if batch is None:
+                break            # запрос не прошёл: позицию сохраняем, повторим в следующий цикл
             if not batch:
                 entry["done"] = True
                 break

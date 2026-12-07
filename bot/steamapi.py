@@ -101,7 +101,7 @@ class SteamApi:
             params["term"] = term
         response = self._get(SEARCH_URL, params)
         if response is None:
-            return []
+            return None          # запрос не прошёл — это не конец списка
         return parse_cards(response.content.decode("utf-8", "replace"))
 
     def crawl(self, start: int, pages: int, **params) -> tuple:
@@ -111,8 +111,10 @@ class SteamApi:
         position = int(start)
         for _ in range(max(0, int(pages))):
             cards = self.search_cards(position, **params)
+            if cards is None:
+                return found, position      # сбой: позицию не трогаем, повторим в следующий раз
             if not cards:
-                return found, 0
+                return found, 0             # страница пуста — список закончился
             found.extend(cards)
             position += 25
             time.sleep(self.sleep)
