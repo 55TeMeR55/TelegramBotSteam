@@ -143,7 +143,7 @@ def send_app_hits(hits: list, cfg: dict, state, notifier, dry_run: bool) -> int:
 def seed_watchlist(cfg: dict, state, steam) -> None:
     """Заполняем список слежения: CSV вишлиста Steam и вишлист stopgame."""
     csv_path = cfg.get("wishlist_csv")
-    if csv_path and not state.data.get("csv_seeded"):
+    if csv_path and not state.steam_wishlist():
         try:
             items = load_csv(csv_path)
         except OSError as exc:
@@ -155,6 +155,7 @@ def seed_watchlist(cfg: dict, state, steam) -> None:
                 state.remember_watched(appid, name)
                 state.push_watch_seed([appid])
         state.data["csv_seeded"] = True
+        log.info("вишлист Steam из CSV: %d игр", len(items))
 
     # публичный вишлист Steam перечитываем целиком один раз
     slug = cfg.get("steam_wishlist_slug")
