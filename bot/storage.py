@@ -47,6 +47,7 @@ def bag_defaults() -> dict:
         "seen_news": {},
         "watched_price": {},
         "pending": [],
+        "onboarded": False,
     }
 
 

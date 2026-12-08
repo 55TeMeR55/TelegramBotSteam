@@ -134,3 +134,23 @@ def status_message(bag, counters: dict) -> str:
 
 def confirm_message(text: str) -> str:
     return "✅ " + text
+
+
+def onboarding_message() -> str:
+    return "\n".join([
+        "<b>Welcome!</b> I send legacy games, remasters and remakes from Steam, "
+        "and watch your lists.",
+        "",
+        "Badges in my messages — 💜 Steam wishlist, ✔ in your library, "
+        "🔶 stopgame wishlist. To get them, send me:",
+        "1. your Steam wishlist as a <b>file</b> (Steam → Wishlist → Export wishlist), "
+        "or “/wishlist &lt;link&gt;” if it is public;",
+        "2. “/stopgame &lt;stopgame.ru wishlist link&gt;”;",
+        "3. “/library steamcommunity.com/id/&lt;your name&gt;” and "
+        "“/key &lt;Steam web API key&gt;” (Steam → Account → Developer → My API Key).",
+        "",
+        "Your filters: `/years 2013` · `/keywords remake, remaster` · `/price 15` · "
+        "`/free off` · `/dlc on` · `/news on` · `/remove off` · `/status` · `/stop`",
+        "",
+        "Send /start again any time to see this list.",
+    ])

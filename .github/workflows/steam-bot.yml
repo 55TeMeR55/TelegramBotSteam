@@ -32,6 +32,7 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           STEAM_API_KEY: ${{ secrets.STEAM_API_KEY }}
+          BOT_ENCRYPTION_KEY: ${{ secrets.BOT_ENCRYPTION_KEY }}
           STEAM_LANG: ${{ secrets.STEAM_LANG }}
           STEAM_CC: ${{ secrets.STEAM_CC }}
         run: python main.py --once

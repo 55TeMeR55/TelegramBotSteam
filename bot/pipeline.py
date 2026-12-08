@@ -5,7 +5,8 @@ import time
 
 from .commands import handle
 from .filters import classify, classify_card, current_year, price_info
-from .messages import app_message, news_message, removal_message
+from .crypto import decrypt
+from .messages import app_message, news_message, onboarding_message, removal_message
 from .owned import full_wishlist, owned_games, steam_id, wishlist_ids
 from .release import release_year
 from .wishlist import load_csv, stopgame_page
@@ -120,7 +121,8 @@ def seed_lists(bag, cfg: dict, steam) -> None:
         bag.pop_pending_names(len(names))
 
     vanity = user_cfg.get("steam_vanity")
-    key = user_cfg.get("steam_api_key") or cfg.get("steam_api_key")
+    secret = cfg.get("bot_encryption_key", "")
+    key = decrypt(bag.settings().get("steam_api_key_enc", ""), secret) or cfg.get("steam_api_key")
     if vanity and key:
         steamid = steam_id(vanity, key, steam.session)
         if steamid:
@@ -270,7 +272,7 @@ def run_cycle(cfg: dict, state, steam, notifier, dry_run: bool = False) -> dict:
         updates, offset = notifier.get_updates(state.update_offset())
         for update in updates:
             chat_id = str((update.get("message") or {}).get("chat", {}).get("id", ""))
-            reply = handle(update, state, notifier)
+            reply = handle(update, state, notifier, cfg)
             if reply and chat_id:
                 notifier.send(chat_id, reply)
         if updates:
@@ -300,6 +302,9 @@ def run_cycle(cfg: dict, state, steam, notifier, dry_run: bool = False) -> dict:
     per_user = {}
     for chat_id, bag in bags.items():
         user_cfg = merged(cfg, bag.settings())
+        if not dry_run and not bag.data.get("onboarded"):
+            notifier.send(chat_id, onboarding_message())
+            bag.data["onboarded"] = True
         seen = bag.seen()
         hits_ids = {card["appid"] for card in cards
                     if card["appid"] not in seen and classify_card(card, user_cfg, today_year)}

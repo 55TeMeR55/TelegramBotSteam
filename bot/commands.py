@@ -1,14 +1,18 @@
 """Команды Telegram: настройки конкретного человека."""
 
+import csv
+import io
 import logging
 import re
 
-from .messages import confirm_message, help_message, status_message
+from .crypto import encrypt
+from .messages import confirm_message, help_message, onboarding_message, status_message
 
 log = logging.getLogger("steambot")
 
 WISHLIST_RE = re.compile(r"store\.steampowered\.com/wishlist/(?:id/)?([A-Za-z0-9_]+)")
 VANITY_RE = re.compile(r"steamcommunity\.com/(?:id|profiles)/([A-Za-z0-9_]+)")
+STOPGAME_RE = re.compile(r"stopgame\.ru/user/([A-Za-z0-9_-]+)")
 
 
 def parse_number(text: str, default=None):
@@ -20,8 +24,20 @@ def parse_on_off(text: str) -> bool:
     return "on" in text.lower() or "yes" in text.lower()
 
 
-def handle(update: dict, state, bot) -> None:
-    """Один присланный человеку ответ бота: команда или файл. Возвращает ответ."""
+def parse_csv(raw: str) -> list:
+    """Экспорт вишлиста Steam: колонки game,id."""
+    rows = []
+    reader = csv.DictReader(io.StringIO(raw))
+    for row in reader:
+        appid = (row.get("id") or row.get("appid") or "").strip()
+        name = (row.get("game") or row.get("name") or "").strip()
+        if appid.isdigit():
+            rows.append((int(appid), name))
+    return rows
+
+
+def handle(update: dict, state, bot, cfg: dict) -> str | None:
+    """Команда или файл от пользователя. Возвращает ответ."""
     message = update.get("message") or update.get("channel_post")
     if not message:
         return None
@@ -29,22 +45,30 @@ def handle(update: dict, state, bot) -> None:
     bag = state.bag(chat_id)
     text = (message.get("text") or "").strip()
     document = message.get("document")
+    secret_key = cfg.get("bot_encryption_key", "")
 
     if not text and document:
         raw = bot.file_text(document["file_id"])
         if raw:
             items = parse_csv(raw)
+            if not items:
+                return confirm_message("The file has no game list. Send the Steam "
+                                       "wishlist export (columns: game,id)")
             bag.set_steam_wishlist([appid for appid, _ in items])
             for appid, name in items:
                 if str(appid) not in bag.watched():
                     bag.remember_watched(appid, name)
                     bag.push_watch_seed([appid])
-            return confirm_message(f"Steam wishlist file read: {len(items)} games")
+            return confirm_message(f"Steam wishlist read: {len(items)} games")
         return confirm_message("I could not read that file")
 
     lowered = text.lower()
 
-    if lowered.startswith("/start") or lowered.startswith("/help"):
+    if lowered.startswith("/start"):
+        bag.data["onboarded"] = True
+        return onboarding_message()
+
+    if lowered.startswith("/help"):
         return help_message()
 
     if lowered.startswith("/status"):
@@ -61,16 +85,24 @@ def handle(update: dict, state, bot) -> None:
         match = WISHLIST_RE.search(text)
         if not match:
             return confirm_message("Send a link like "
-                                   "store.steampowered.com/wishlist/id/<your name>")
+                                   "store.steampowered.com/wishlist/id/<your name>, "
+                                   "or attach the wishlist export file")
         slug = match.group(1)
-        bag.update_settings({"steam_wishlist_slug": slug, "wl_seeded": False})
+        bag.update_settings({"steam_wishlist_slug": slug})
         bag.data["wl_seeded"] = False
-        return confirm_message(f"Steam wishlist '{slug}' added, I will read it in the next cycle")
+        return confirm_message(f"Steam wishlist '{slug}' added, I read it in the next cycle")
+
+    if lowered.startswith("/csv"):
+        return confirm_message("Attach the wishlist export file (Steam → Wishlist → "
+                               "Export wishlist) and I will read it")
 
     if lowered.startswith("/stopgame"):
-        user = text.split(maxsplit=1)[1].strip() if len(text.split(maxsplit=1)) > 1 else ""
+        rest = text.split(maxsplit=1)[1].strip() if len(text.split(maxsplit=1)) > 1 else ""
+        match = STOPGAME_RE.search(rest)
+        user = match.group(1) if match else rest
         if not user:
-            return confirm_message("Use: /stopgame <your stopgame name>")
+            return confirm_message("Send your stopgame wishlist link, e.g. "
+                                   "stopgame.ru/user/<name>/games/wishlist")
         bag.update_settings({"stopgame_user": user})
         bag.data["sg_page"] = 1
         bag.data["sg_done"] = False
@@ -83,16 +115,31 @@ def handle(update: dict, state, bot) -> None:
         if not vanity:
             return confirm_message("Send your profile link: steamcommunity.com/id/<name>")
         bag.update_settings({"steam_vanity": vanity})
-        bag.set_library([])
-        return confirm_message(f"Library of '{vanity}' will be loaded (needs STEAM_API_KEY secret)")
+        if not bag.settings().get("steam_api_key_enc"):
+            return confirm_message(f"Profile '{vanity}' added. To read your library send "
+                                   "/key <your Steam web API key> "
+                                   "(Steam → Account → Developer → My API Key)")
+        return confirm_message(f"Library of '{vanity}' will be loaded in the next cycle")
+
+    if lowered.startswith("/key"):
+        key = text.split(maxsplit=1)[1].strip() if len(text.split(maxsplit=1)) > 1 else ""
+        if len(key) < 26:
+            return confirm_message("That does not look like a Steam web API key (32 hex chars)")
+        if not secret_key:
+            return confirm_message("The bot has no encryption key (secret BOT_ENCRYPTION_KEY), "
+                                   "so I cannot store your key safely")
+        bag.update_settings({"steam_api_key_enc": encrypt(key, secret_key)})
+        return confirm_message("API key stored encrypted. Library and wishlist will be read "
+                               "through the Steam API in the next cycle")
 
     if lowered.startswith("/years"):
         year = parse_number(text, 2013)
         bag.update_settings({"old_max_year": year})
-        return confirm_message(f"Games released up to {year} count as old")
+        return confirm_message(f"Games released up to {year} count as legacy")
 
     if lowered.startswith("/keywords"):
-        words = [w.strip() for w in text.split(maxsplit=1)[1].split(",")] if len(text.split(maxsplit=1)) > 1 else []
+        words = [w.strip() for w in text.split(maxsplit=1)[1].split(",")] \
+            if len(text.split(maxsplit=1)) > 1 else []
         bag.update_settings({"remaster_keywords": words})
         return confirm_message("Remaster keywords: " + ", ".join(words))
 
@@ -126,20 +173,5 @@ def handle(update: dict, state, bot) -> None:
         return "OK, I will not send you messages. Send /start to subscribe again."
 
     if text:
-        return "I did not understand. Send /help for the list of commands."
+        return "I did not understand. Send /start for the list of commands."
     return None
-
-
-def parse_csv(raw: str) -> list:
-    """Экспорт вишлиста Steam: колонки game,id."""
-    import csv
-    import io
-
-    rows = []
-    reader = csv.DictReader(io.StringIO(raw))
-    for row in reader:
-        appid = (row.get("id") or row.get("appid") or "").strip()
-        name = (row.get("game") or row.get("name") or "").strip()
-        if appid.isdigit():
-            rows.append((int(appid), name))
-    return rows
