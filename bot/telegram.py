@@ -38,17 +38,28 @@ class TelegramBot:
                 time.sleep(2 ** attempt)
         return None
 
-    def send(self, chat_id, text: str, photo_url: str | None = None) -> bool:
+    def send(self, chat_id, text: str, photo_url: str | None = None,
+             reply_markup: list | None = None) -> bool:
         """Картинка красивее, но при неудаче уходим в обычный текст."""
+        markup = {"inline_keyboard": reply_markup} if reply_markup else None
+        photo_payload = {"chat_id": chat_id, "photo": photo_url, "caption": text,
+                         "parse_mode": "HTML"}
+        text_payload = {"chat_id": chat_id, "text": text, "parse_mode": "HTML",
+                        "disable_web_page_preview": True}
+        # Telegram принимает reply_markup только как объект; null в payload ломает запрос
+        if markup:
+            photo_payload["reply_markup"] = markup
+            text_payload["reply_markup"] = markup
         if photo_url:
-            data = self._post("sendPhoto", {
-                "chat_id": chat_id, "photo": photo_url, "caption": text, "parse_mode": "HTML"})
+            data = self._post("sendPhoto", photo_payload)
             if data:
                 return True
-        data = self._post("sendMessage", {
-            "chat_id": chat_id, "text": text, "parse_mode": "HTML",
-            "disable_web_page_preview": True})
+        data = self._post("sendMessage", text_payload)
         return bool(data)
+
+    def answer_callback(self, callback_id: str, text: str = "") -> bool:
+        return bool(self._post("answerCallbackQuery",
+                               {"callback_query_id": callback_id, "text": text}))
 
     def get_updates(self, offset: int, limit: int = 50) -> tuple:
         """Команды пользователей: (updates, новый offset)."""

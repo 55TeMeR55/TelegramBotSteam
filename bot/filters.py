@@ -65,9 +65,9 @@ def classify_card(card: dict, cfg: dict, today_year: int) -> str | None:
     keyword_hit = any(word.lower() in lowered for word in cfg.get("remaster_keywords", []))
 
     if tags & wanted or keyword_hit:
-        return "remaster"
+        return "remaster" if cfg.get("notify_remaster", True) else None
     if year is not None and year <= int(cfg.get("old_max_year", 2013)):
-        return "old"
+        return "old" if cfg.get("notify_old", True) else None
     return None
 
 
@@ -119,9 +119,9 @@ def classify(appid: int, data: dict, cfg: dict, today_year: int,
     keyword_hit = any(word.lower() in lowered for word in cfg.get("remaster_keywords", []))
 
     kinds = []
-    if year is not None and year <= int(cfg.get("old_max_year", 2013)):
+    if year is not None and year <= int(cfg.get("old_max_year", 2013)) and cfg.get("notify_old", True):
         kinds.append("old")
-    if matched_tags or keyword_hit:
+    if (matched_tags or keyword_hit) and cfg.get("notify_remaster", True):
         kinds.append("remaster")
     if not kinds:
         return None

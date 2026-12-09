@@ -1,8 +1,7 @@
 name: steam-bot
 
 on:
-  schedule:
-    - cron: "*/10 * * * *"
+  # бот работает непрерывно на компьютере; cron выключен, чтобы не было двух обработчиков
   workflow_dispatch:
 
 permissions:
@@ -10,12 +9,12 @@ permissions:
 
 concurrency:
   group: steam-bot
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   run:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 350
     steps:
       - uses: actions/checkout@v4
 
@@ -27,7 +26,7 @@ jobs:
       - name: Install deps
         run: pip install -r requirements.txt
 
-      - name: Run bot
+      - name: Run bot loop
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
@@ -35,9 +34,12 @@ jobs:
           BOT_ENCRYPTION_KEY: ${{ secrets.BOT_ENCRYPTION_KEY }}
           STEAM_LANG: ${{ secrets.STEAM_LANG }}
           STEAM_CC: ${{ secrets.STEAM_CC }}
-        run: python main.py --once
+          # короче перебор за цикл — команды в чате обрабатываются быстрее
+          CRAWL_PAGES: 40
+        run: python main.py --loop --interval 30
 
       - name: Commit state
+        if: always()
         run: |
           git config user.name "steam-bot"
           git config user.email "steam-bot@users.noreply.github.com"
@@ -46,5 +48,6 @@ jobs:
             echo "state не изменился"
           else
             git commit -m "chore(state): сохранение после цикла"
+            git pull --rebase -X theirs origin main
             git push
           fi

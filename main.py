@@ -20,12 +20,15 @@ from bot.storage import StateStore
 from bot.telegram import TelegramBot
 
 
-def setup_logging(verbose: bool) -> None:
+def setup_logging(verbose: bool, log_file: str | None = None) -> None:
+    handlers = [logging.StreamHandler(sys.stdout)]
+    if log_file:
+        handlers.append(logging.FileHandler(log_file, encoding="utf-8"))
     logging.basicConfig(
         level=logging.INFO if not verbose else logging.DEBUG,
         format="%(asctime)s %(levelname)s %(name)s | %(message)s",
         datefmt="%H:%M:%S",
-        stream=sys.stdout,
+        handlers=handlers,
     )
 
 
@@ -57,9 +60,10 @@ def main() -> None:
     parser.add_argument("--probe", nargs="+", type=int, metavar="APPID",
                         help="проверить фильтры на своих appid")
     parser.add_argument("--verbose", action="store_true")
+    parser.add_argument("--log", default="bot.log", help="файл журнала для циклов")
     args = parser.parse_args()
 
-    setup_logging(args.verbose)
+    setup_logging(args.verbose, args.log)
     cfg = load_config()
 
     if args.probe:
@@ -80,7 +84,7 @@ def main() -> None:
                 run_cycle(cfg, state, steam, notifier, dry_run=args.dry_run)
             except Exception as exc:  # не роняем ночной запуск из-за одной ошибки
                 logging.getLogger("steambot").error("цикл упал: %s", exc)
-            time.sleep(max(60, args.interval))
+            time.sleep(max(20, args.interval))
     else:
         run_cycle(cfg, state, steam, notifier, dry_run=args.dry_run)
 

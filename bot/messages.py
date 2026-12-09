@@ -154,3 +154,27 @@ def onboarding_message() -> str:
         "",
         "Send /start again any time to see this list.",
     ])
+
+
+TOGGLES = {
+    "old": ("🕹️ Old Steam games (up to your year)", "notify_old"),
+    "remaster": ("♻️ Remakes &amp; remasters", "notify_remaster"),
+    "removal": ("🚫 Delisting alerts", "notify_removal"),
+}
+
+
+def menu_message(settings: dict) -> tuple:
+    """Текст + inline-кнопки выбора, о чём сообщать."""
+    lines = [
+        "<b>Welcome!</b> Choose what I should send you:",
+        "",
+        "Tap a button to switch it on/off:",
+    ]
+    keyboard = []
+    for key, (label, setting) in TOGGLES.items():
+        state_on = bool(settings.get(setting, True))
+        lines.append(f"· {label}: <b>{'on' if state_on else 'off'}</b>")
+        keyboard.append([{"text": f"{label}: {'on' if state_on else 'off'}",
+                          "callback_data": f"toggle:{key}"}])
+    keyboard.append([{"text": "📋 How to give me your lists", "callback_data": "help"}])
+    return "\n".join(lines), keyboard

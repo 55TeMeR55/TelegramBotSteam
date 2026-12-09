@@ -34,6 +34,9 @@ def load_config() -> dict:
     cfg["steam_api_key"] = os.environ.get("STEAM_API_KEY", cfg.get("steam_api_key", ""))
     cfg["bot_encryption_key"] = os.environ.get("BOT_ENCRYPTION_KEY",
                                                cfg.get("bot_encryption_key", ""))
+    # в непрерывном цикле перебор короче, чтобы ответы в чате приходили быстрее
+    if os.environ.get("CRAWL_PAGES"):
+        cfg["crawl_pages_per_run"] = int(os.environ["CRAWL_PAGES"])
     return cfg
 
 

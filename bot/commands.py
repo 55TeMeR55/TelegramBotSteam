@@ -6,7 +6,8 @@ import logging
 import re
 
 from .crypto import encrypt
-from .messages import confirm_message, help_message, onboarding_message, status_message
+from .messages import (confirm_message, help_message, menu_message, onboarding_message,
+                       status_message, TOGGLES)
 
 log = logging.getLogger("steambot")
 
@@ -36,8 +37,26 @@ def parse_csv(raw: str) -> list:
     return rows
 
 
-def handle(update: dict, state, bot, cfg: dict) -> str | None:
-    """Команда или файл от пользователя. Возвращает ответ."""
+def handle(update: dict, state, bot, cfg: dict):
+    """Команда, файл или нажатие кнопки. Возвращает ответ (str или dict)."""
+    callback = update.get("callback_query")
+    if callback:
+        chat_id = str(callback["message"]["chat"]["id"])
+        bag = state.bag(chat_id)
+        data = callback.get("data", "")
+        bot.answer_callback(callback["id"], "OK")
+        if data.startswith("toggle:"):
+            key = data.split(":", 1)[1]
+            label, setting = TOGGLES.get(key, (None, None))
+            if setting:
+                flag = not bool(bag.settings().get(setting, True))
+                bag.update_settings({setting: flag})
+            text, keyboard = menu_message(bag.settings())
+            return {"chat_id": chat_id, "text": text, "keyboard": keyboard}
+        if data == "help":
+            return {"chat_id": chat_id, "text": onboarding_message()}
+        return None
+
     message = update.get("message") or update.get("channel_post")
     if not message:
         return None
@@ -66,7 +85,8 @@ def handle(update: dict, state, bot, cfg: dict) -> str | None:
 
     if lowered.startswith("/start"):
         bag.data["onboarded"] = True
-        return onboarding_message()
+        text, keyboard = menu_message(bag.settings())
+        return {"chat_id": chat_id, "text": text, "keyboard": keyboard}
 
     if lowered.startswith("/help"):
         return help_message()

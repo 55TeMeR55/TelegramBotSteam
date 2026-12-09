@@ -271,10 +271,14 @@ def run_cycle(cfg: dict, state, steam, notifier, dry_run: bool = False) -> dict:
     if not dry_run:
         updates, offset = notifier.get_updates(state.update_offset())
         for update in updates:
-            chat_id = str((update.get("message") or {}).get("chat", {}).get("id", ""))
             reply = handle(update, state, notifier, cfg)
-            if reply and chat_id:
-                notifier.send(chat_id, reply)
+            if isinstance(reply, str):
+                chat_id = str((update.get("message") or {}).get("chat", {}).get("id", ""))
+                if chat_id:
+                    notifier.send(chat_id, reply)
+            elif reply:
+                notifier.send(reply["chat_id"], reply["text"],
+                              reply_markup=reply.get("keyboard"))
         if updates:
             state.set_update_offset(offset)
         # владелец репозитория подписывается автоматически, настройки из config.json
