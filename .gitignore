@@ -1,4 +1,4 @@
-# секреты
+# СЃРµРєСЂРµС‚С‹
 .env
 
 # python
@@ -7,6 +7,9 @@ __pycache__/
 .venv/
 venv/
 
-# локальные логи
+# Р»РѕРєР°Р»СЊРЅС‹Рµ Р»РѕРіРё
 logs/
 *.log
+bot.log
+bot.err.log
+runbot.cmd
