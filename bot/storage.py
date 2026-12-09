@@ -48,6 +48,8 @@ def bag_defaults() -> dict:
         "watched_price": {},
         "pending": [],
         "onboarded": False,
+        "msg_ids": [],
+        "sent_names": [],
     }
 
 
@@ -102,6 +104,34 @@ class Bag:
 
     def update_settings(self, values: dict) -> None:
         self.data.setdefault("settings", {}).update(values)
+
+    def remember_msg(self, message_id: int) -> None:
+        """id отправленного сообщения, чтобыlater удалять из чата."""
+        ids = self.data.get("msg_ids", [])
+        ids.append(int(message_id))
+        self.data["msg_ids"] = ids[-1000:]
+
+    def msg_ids(self) -> list:
+        return [int(i) for i in self.data.get("msg_ids", [])]
+
+    def clear_msg_ids(self) -> None:
+        self.data["msg_ids"] = []
+
+    def remember_sent_name(self, name: str) -> None:
+        names = self.data.get("sent_names", [])
+        names.append(name)
+        self.data["sent_names"] = names[-60:]
+
+    def sent_names_list(self, limit: int = 25) -> list:
+        return self.data.get("sent_names", [])[-limit:]
+
+    def reset_sent(self) -> int:
+        """Списки отправленного и просмотренного обнуляются, игры придут снова."""
+        count = len(self.sent())
+        self.data["sent_b64"] = ""
+        self.data["seen_b64"] = ""
+        self.data["sent_names"] = []
+        return count
 
     def pending(self) -> list:
         return [int(i) for i in self.data["pending"]]

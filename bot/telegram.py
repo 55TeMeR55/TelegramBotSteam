@@ -39,8 +39,9 @@ class TelegramBot:
         return None
 
     def send(self, chat_id, text: str, photo_url: str | None = None,
-             reply_markup: list | None = None) -> bool:
-        """Картинка красивее, но при неудаче уходим в обычный текст."""
+             reply_markup: list | None = None) -> int:
+        """Картинка красивее, но при неудаче уходим в обычный текст.
+        Возвращает id сообщения (0 — не отправлено)."""
         markup = {"inline_keyboard": reply_markup} if reply_markup else None
         photo_payload = {"chat_id": chat_id, "photo": photo_url, "caption": text,
                          "parse_mode": "HTML"}
@@ -53,9 +54,13 @@ class TelegramBot:
         if photo_url:
             data = self._post("sendPhoto", photo_payload)
             if data:
-                return True
+                return int(data["result"]["message_id"])
         data = self._post("sendMessage", text_payload)
-        return bool(data)
+        return int(data["result"]["message_id"]) if data else 0
+
+    def delete_message(self, chat_id, message_id: int) -> bool:
+        return bool(self._post("deleteMessage", {"chat_id": chat_id,
+                                                 "message_id": int(message_id)}))
 
     def answer_callback(self, callback_id: str, text: str = "") -> bool:
         return bool(self._post("answerCallbackQuery",

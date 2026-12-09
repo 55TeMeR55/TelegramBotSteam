@@ -6,6 +6,7 @@ import time
 from .commands import handle
 from .filters import classify, classify_card, current_year, price_info
 from .crypto import decrypt
+from .i18n import t
 from .messages import app_message, news_message, onboarding_message, removal_message
 from .owned import full_wishlist, owned_games, steam_id, wishlist_ids
 from .release import release_year
@@ -141,7 +142,7 @@ def seed_lists(bag, cfg: dict, steam) -> None:
         bag.pop_watch_seed(appid)
 
 
-def annotate(hits: list, bag, steam, today_year: int, budget: int) -> list:
+def annotate(hits: list, bag, steam, today_year: int, budget: int, lang: str = "en") -> list:
     """Пометки списков и год оригинального релиза из Википедии."""
     steam_wl = bag.steam_wishlist()
     sg_wl = bag.sg_wishlist()
@@ -151,11 +152,11 @@ def annotate(hits: list, bag, steam, today_year: int, budget: int) -> list:
         appid = info["appid"]
         badges = []
         if appid in steam_wl:
-            badges.append("💜 in your Steam wishlist")
+            badges.append(t(lang, "badge_steam"))
         if appid in library:
-            badges.append("✔ already in your library")
+            badges.append(t(lang, "badge_library"))
         if appid in sg_wl:
-            badges.append("🔶 in your stopgame wishlist")
+            badges.append(t(lang, "badge_sg"))
         info["badges"] = badges
 
         if budget > 0 and info.get("year") is not None:
@@ -166,7 +167,8 @@ def annotate(hits: list, bag, steam, today_year: int, budget: int) -> list:
     return hits
 
 
-def send_hits(hits: list, bag, cfg: dict, notifier, chat_id, dry_run: bool) -> int:
+def send_hits(hits: list, bag, cfg: dict, notifier, chat_id, dry_run: bool,
+              lang: str = "en", steam_session=None) -> int:
     """Сообщаем только о новых играх, старые — первыми."""
     fresh = [h for h in hits if h["appid"] not in bag.sent()]
     ordered = sorted(fresh, key=lambda h: (h.get("year") or 9999, h["appid"]))
@@ -175,24 +177,45 @@ def send_hits(hits: list, bag, cfg: dict, notifier, chat_id, dry_run: bool) -> i
 
     if dry_run:
         for info in ordered[:limit]:
-            log.info("[dry-run] %s", app_message(info).replace("\n", " | "))
+            log.info("[dry-run] %s", app_message(info, lang, steam_session).replace("\n", " | "))
         return 0
 
     for index, info in enumerate(ordered):
         if sent >= limit:
             bag.push_pending([h["appid"] for h in ordered[index:]])
             break
-        if notifier.send(chat_id, app_message(info), photo_url=info.get("header_image")):
+        message_id = notifier.send(chat_id, app_message(info, lang, steam_session),
+                                   photo_url=info.get("header_image"))
+        if message_id:
             bag.mark_seen([info["appid"]])
             bag.mark_sent([info["appid"]])
             bag.pop_pending(info["appid"])
+            bag.remember_msg(message_id)
+            bag.remember_sent_name(info["name"])
             sent += 1
         else:
             bag.push_pending([info["appid"]])
     return sent
 
 
-def sync_watched(bag, cfg: dict, steam, notifier, chat_id, dry_run: bool, budget: int) -> int:
+def clear_chat(bag, notifier, chat_id, cap: int) -> int:
+    """Удаляю свои сообщения из чата, по ~40 за цикл."""
+    queue = bag.data.get("clear_cursor", [])
+    if not queue:
+        return 0
+    deleted = 0
+    for message_id in queue[:cap]:
+        if notifier.delete_message(chat_id, message_id):
+            deleted += 1
+    bag.data["clear_cursor"] = queue[cap:]
+    if not bag.data["clear_cursor"]:
+        bag.clear_msg_ids()
+        log.info("chat %s cleared: %d messages deleted", chat_id, deleted)
+    return 0
+
+
+def sync_watched(bag, cfg: dict, steam, notifier, chat_id, dry_run: bool, budget: int,
+                lang: str = "en") -> int:
     """Слежение за списком пользователя: исчезновение из продажи и новости об этом."""
     watched = sorted(int(a) for a in bag.watched())
     if not watched:
@@ -223,7 +246,7 @@ def sync_watched(bag, cfg: dict, steam, notifier, chat_id, dry_run: bool, budget
                     log.info("[dry-run] %s: the Steam page is gone", name)
                     sent += 1
                     continue
-                if notifier.send(chat_id, removal_message(name, appid, "card")):
+                if notifier.send(chat_id, removal_message(name, appid, "card", lang)):
                     sent += 1
             continue
 
@@ -235,7 +258,7 @@ def sync_watched(bag, cfg: dict, steam, notifier, chat_id, dry_run: bool, budget
                 log.info("[dry-run] %s: price gone (was %s)", name, old_price)
                 sent += 1
                 continue
-            if notifier.send(chat_id, removal_message(name, appid, "price")):
+            if notifier.send(chat_id, removal_message(name, appid, "price", lang)):
                 sent += 1
 
         bag.set_price(appid, price, discount)
@@ -256,7 +279,7 @@ def sync_watched(bag, cfg: dict, steam, notifier, chat_id, dry_run: bool, budget
                 log.info("[dry-run] delisting %s: %s", name, item["title"])
                 sent += 1
                 continue
-            if notifier.send(chat_id, news_message(name, item)):
+            if notifier.send(chat_id, news_message(name, item, lang)):
                 bag.add_news(appid, item["guid"])
                 sent += 1
     return sent
@@ -323,6 +346,7 @@ def run_cycle(cfg: dict, state, steam, notifier, dry_run: bool = False) -> dict:
     # 4. сообщения каждому
     for chat_id, bag in bags.items():
         user_cfg = merged(cfg, bag.settings())
+        lang = bag.settings().get("lang", "en")
         hits = []
         for appid in per_user[chat_id]:
             if appid not in details:
@@ -330,15 +354,16 @@ def run_cycle(cfg: dict, state, steam, notifier, dry_run: bool = False) -> dict:
             info = classify(appid, details[appid], user_cfg, today_year, tags_by_appid.get(appid))
             if info:
                 hits.append(info)
-        annotate(hits, bag, steam, today_year, int(user_cfg.get("wiki_per_run", 40)))
-        sent = send_hits(hits, bag, user_cfg, notifier, chat_id, dry_run)
+        annotate(hits, bag, steam, today_year, int(user_cfg.get("wiki_per_run", 40)), lang)
+        sent = send_hits(hits, bag, user_cfg, notifier, chat_id, dry_run, lang, steam.session)
         summary["sent"] += sent
         summary["hits"] += len(hits)
 
         if not dry_run:
             seed_lists(bag, cfg, steam)
             summary["sent"] += sync_watched(bag, user_cfg, steam, notifier, chat_id,
-                                            dry_run, max(0, limit - sent))
+                                            dry_run, max(0, limit - sent), lang)
+            summary["sent"] += clear_chat(bag, notifier, chat_id, int(user_cfg.get("delete_per_run", 40)))
             hit_ids = {h["appid"] for h in hits}
             pending = set(bag.pending())
             bag.mark_seen([a for a in (c["appid"] for c in cards)

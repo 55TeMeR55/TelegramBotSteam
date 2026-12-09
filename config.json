@@ -17,6 +17,7 @@
   "watch_check_per_run": 150,
   "seed_news_per_run": 100,
   "resolve_per_run": 60,
+  "delete_per_run": 40,
   "sg_pages_per_run": 10,
   "stopgame_user": "Chemiker",
   "wishlist_csv": "data/wishlist.csv",
