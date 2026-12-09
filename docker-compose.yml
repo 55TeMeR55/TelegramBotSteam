@@ -1,0 +1,9 @@
+services:
+  steambot:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    # боту хватает: перебор страниц и отправка сообщений не требуют много памяти
+    mem_limit: 256m
+    volumes:
+      - ./state:/app/state
