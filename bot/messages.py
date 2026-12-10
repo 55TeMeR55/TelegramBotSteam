@@ -1,8 +1,9 @@
 """Тексты сообщений на английском и русском."""
 
 import html
+from urllib.parse import quote
 
-from .i18n import price_str, t
+from .i18n import media_label, price_str, t
 from .steamapi import clean
 
 KIND_LABEL = {"old": "kind_old", "remaster": "kind_remaster"}
@@ -13,8 +14,24 @@ def app_url(appid: int) -> str:
     return f"https://store.steampowered.com/app/{appid}/"
 
 
-def app_message(info: dict, lang: str = "en", session=None) -> str:
+def company_link(name: str, kind: str, lang: str) -> str:
+    """Ссылка «что ещё они делали»: stopgame для русского, Steam-поиск для английского."""
+    clean_name = name.split(",")[0].strip()
+    quoted = quote(clean_name)
+    if lang == "ru":
+        return (f'<a href="https://stopgame.ru/games?text={quoted}">'
+                f"{html.escape(clean_name)}</a>")
+    return (f'<a href="https://store.steampowered.com/search/?term={quoted}">'
+            f"{html.escape(clean_name)}</a>")
+
+
+def app_message(info: dict, lang: str = "en", session=None,
+                currencies: list | None = None) -> str:
     lines = [f"<b>{html.escape(info['name'])}</b>", t(lang, KIND_LABEL[info["kind"]])]
+
+    media = info.get("media_label") or media_label(info["name"], info.get("media_words"), lang)
+    if media:
+        lines.append(media)
 
     badges = info.get("badges")
     if badges:
@@ -42,20 +59,29 @@ def app_message(info: dict, lang: str = "en", session=None) -> str:
     if info.get("is_free"):
         lines.append(t(lang, "free"))
     elif info.get("price_usd") is not None:
-        line = t(lang, "price").format(prices=price_str(info["price_usd"], lang, session))
+        line = t(lang, "price").format(
+            prices=price_str(info["price_usd"], lang, session, currencies))
         if info.get("discount_percent"):
             line += t(lang, "discount").format(discount=info["discount_percent"])
         lines.append(line)
 
     if info.get("developer"):
-        lines.append("👷 " + html.escape(clean(info["developer"])))
+        dev = clean(info["developer"])
+        lines.append(t(lang, "developer").format(name=company_link(dev, "dev", lang)))
 
     if info.get("publisher"):
-        lines.append(t(lang, "publisher").format(name=html.escape(clean(info["publisher"]))))
+        pub = clean(info["publisher"])
+        lines.append(t(lang, "publisher").format(name=company_link(pub, "pub", lang)))
+
+    if info.get("website"):
+        lines.append(f'<a href="{html.escape(info["website"])}">'
+                     f"{t(lang, 'website')}</a>")
 
     blurb = info.get("blurb")
     if blurb:
         lines.append(t(lang, "blurb").format(text=html.escape(blurb)))
+    if info.get("blurb_note"):
+        lines.append(t(lang, "blurb_note"))
 
     lines.append(f"🔗 {app_url(info['appid'])}")
     return "\n".join(lines)
@@ -94,6 +120,7 @@ def help_message(lang: str = "en") -> str:
             "<code>/years 2013</code> — старые игры: релиз до этого года",
             "<code>/keywords remaster, remake</code> — слова-маркеры ремастеров",
             "<code>/price 15</code> — максимальная цена в $, 0 = любая",
+            "<code>/currency usd, rub, kzt</code> — валюты цен (usd, eur, rub, kzt, uah, pln, try, brl)",
             "<code>/free off</code> · <code>/dlc on</code> · <code>/news on</code> · <code>/remove off</code>",
             "<code>/status</code> — ваши настройки",
             "<code>/sent</code> — последние отправленные игры",
@@ -115,6 +142,7 @@ def help_message(lang: str = "en") -> str:
         "<code>/years 2013</code> — games released up to this year count as old",
         "<code>/keywords remaster, remake</code> — words that mark a remaster",
         "<code>/price 15</code> — max price in $, 0 = any price",
+        "<code>/currency usd, rub, kzt</code> — price currencies (usd, eur, rub, kzt, uah, pln, try, brl)",
         "<code>/free off</code> · <code>/dlc on</code> · <code>/news on</code> · <code>/remove off</code>",
         "<code>/status</code> — what I know about you",
         "<code>/sent</code> — the last games I sent",
@@ -127,6 +155,8 @@ def help_message(lang: str = "en") -> str:
 def status_message(bag, counters: dict, lang: str = "en") -> str:
     settings = bag.settings()
     on, off = t(lang, "on"), t(lang, "off")
+    from .i18n import CURRENCIES, DEFAULT_CURRENCIES, currency_names
+    codes = settings.get("currencies") or DEFAULT_CURRENCIES.get(lang, ["usd"])
     lines = [
         t(lang, "settings"),
         t(lang, "years").format(year=settings.get("old_max_year", 2013)),
@@ -134,6 +164,8 @@ def status_message(bag, counters: dict, lang: str = "en") -> str:
             value=settings.get("max_price_usd") or t(lang, "any")),
         t(lang, "free_line").format(flag=on if settings.get("include_free") else off),
         t(lang, "dlc_line").format(flag=on if settings.get("include_dlc") else off),
+        t(lang, "media_line").format(
+            flag=on if settings.get("notify_media", True) else off),
         t(lang, "removal_line").format(
             flag=on if settings.get("notify_removal", True) else off),
         t(lang, "news_line").format(flag=on if settings.get("notify_news", True) else off),
@@ -142,6 +174,7 @@ def status_message(bag, counters: dict, lang: str = "en") -> str:
     if words:
         lines.append(t(lang, "keywords").format(words=", ".join(words)))
     lines.append(t(lang, "lang_line").format(lang=settings.get("lang", "en")))
+    lines.append(t(lang, "currencies_line").format(value=currency_names(codes, lang)))
     lines.append("")
     lines.append(t(lang, "counter_steam").format(n=counters["steam_wl"]))
     lines.append(t(lang, "counter_sg").format(n=counters["sg_wl"]))
@@ -169,8 +202,8 @@ def onboarding_message(lang: str = "en") -> str:
             "“/key &lt;ключ Steam Web API&gt;” (Steam → Account → Developer → My API Key).",
             "",
             "Фильтры: `/years 2013` · `/keywords remake, remaster` · `/price 15` · "
-            "`/free off` · `/dlc on` · `/news on` · `/remove off` · `/status` · `/sent` · "
-            "`/reset` · `/clear` · `/stop`",
+            "`/currency usd, rub` · `/free off` · `/dlc on` · `/news on` · `/remove off` · "
+            "`/status` · `/sent` · `/reset` · `/clear` · `/stop`",
             "",
             "Отправьте /start ещё раз, чтобы увидеть этот список.",
         ])
@@ -187,8 +220,8 @@ def onboarding_message(lang: str = "en") -> str:
         "“/key &lt;Steam web API key&gt;” (Steam → Account → Developer → My API Key).",
         "",
         "Your filters: `/years 2013` · `/keywords remake, remaster` · `/price 15` · "
-        "`/free off` · `/dlc on` · `/news on` · `/remove off` · `/status` · `/sent` · "
-        "`/reset` · `/clear` · `/stop`",
+        "`/currency usd, rub` · `/free off` · `/dlc on` · `/news on` · `/remove off` · "
+        "`/status` · `/sent` · `/reset` · `/clear` · `/stop`",
         "",
         "Send /start again any time to see this list.",
     ])
@@ -198,6 +231,8 @@ TOGGLES = {
     "old": ("en", "🕹️ Old Steam games", "ru", "🕹️ Старые игры Steam", "notify_old"),
     "remaster": ("en", "♻️ Remakes &amp; remasters", "ru", "♻️ Ремейки и ремастеры",
                  "notify_remaster"),
+    "media": ("en", "🎞 Media-based games", "ru", "🎞 Игры по фильмам/книгам/аниме",
+              "notify_media"),
     "removal": ("en", "🚫 Delisting alerts", "ru", "🚫 Снятие с продажи", "notify_removal"),
 }
 
@@ -223,5 +258,16 @@ def menu_message(settings: dict) -> tuple:
     lines.append(t(lang, "lang_q"))
     keyboard.append([{"text": "🇬🇧 English", "callback_data": "lang:en"},
                      {"text": "🇷🇺 Русский", "callback_data": "lang:ru"}])
+    from .i18n import CURRENCIES, DEFAULT_CURRENCIES
+    codes = settings.get("currencies") or DEFAULT_CURRENCIES.get(lang, ["usd"])
+    lines.append("")
+    lines.append(t(lang, "currency_q"))
+    cur_row = []
+    for code in CURRENCIES:
+        symbol = CURRENCIES[code][0]
+        mark = "✅ " if code in codes else ""
+        cur_row.append({"text": f"{mark}{symbol}", "callback_data": f"cur:{code}"})
+    keyboard.append(cur_row[:4])
+    keyboard.append(cur_row[4:])
     keyboard.append([{"text": t(lang, "lists"), "callback_data": "help"}])
     return "\n".join(lines), keyboard

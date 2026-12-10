@@ -168,6 +168,25 @@ class SteamApi:
             time.sleep(self.sleep)
         return result
 
+    def get_localized(self, appids, lang: str) -> dict:
+        """appdetails в другом языке магазина; пусто, если локализации нет."""
+        result = {}
+        for appid in appids:
+            response = self._get(DETAILS_URL, {
+                "appids": int(appid), "cc": self.cc, "l": lang,
+            }, timeout=30)
+            if response is None:
+                continue
+            try:
+                payload = response.json()
+            except ValueError:
+                continue
+            entry = payload.get(str(appid))
+            if entry and entry.get("success") and isinstance(entry.get("data"), dict):
+                result[int(appid)] = entry["data"]
+            time.sleep(self.sleep)
+        return result
+
     # --- новости игры ---------------------------------------------------
     def get_news(self, appid: int, pagesize: int = 15) -> list:
         response = self._get(RSS_URL.format(appid=appid), {

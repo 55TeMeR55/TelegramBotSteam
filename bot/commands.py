@@ -6,7 +6,7 @@ import logging
 import re
 
 from .crypto import encrypt
-from .i18n import t
+from .i18n import CURRENCIES, DEFAULT_CURRENCIES, t
 from .messages import (confirm_message, help_message, menu_message, onboarding_message,
                        status_message, TOGGLES)
 
@@ -79,6 +79,9 @@ STRINGS = {
                    "I have no messages stored in this chat"),
     "stop_text": ("Хорошо, присылать не буду. Отправьте /start, чтобы снова подписаться.",
                   "OK, I will not send you messages. Send /start to subscribe again."),
+    "currency_set": ("Валюты: {value}", "Currencies: {value}"),
+    "currency_bad": ("Неизвестный код валюты. Доступны: {value}",
+                     "Unknown currency code. Available: {value}"),
     "unknown": ("Не понял. Отправьте /start — список команд.",
                 "I did not understand. Send /start for the list of commands."),
 }
@@ -131,6 +134,21 @@ def handle(update: dict, state, bot, cfg: dict):
         if data.startswith("lang:"):
             lang = data.split(":", 1)[1]
             bag.update_settings({"lang": lang})
+            text, keyboard = menu_message(bag.settings())
+            return {"chat_id": chat_id, "text": text, "keyboard": keyboard}
+        if data.startswith("cur:"):
+            code = data.split(":", 1)[1]
+            from .i18n import CURRENCIES, DEFAULT_CURRENCIES
+            lang = bag.settings().get("lang", "en")
+            codes = list(bag.settings().get("currencies")
+                         or DEFAULT_CURRENCIES.get(lang, ["usd"]))
+            if code in CURRENCIES:
+                if code in codes:
+                    if len(codes) > 1:
+                        codes.remove(code)
+                else:
+                    codes.append(code)
+                bag.update_settings({"currencies": codes})
             text, keyboard = menu_message(bag.settings())
             return {"chat_id": chat_id, "text": text, "keyboard": keyboard}
         if data == "help":
@@ -190,6 +208,20 @@ def handle(update: dict, state, bot, cfg: dict):
         lang = "ru" if "ru" in rest else "en" if "en" in rest else "ru"
         bag.update_settings({"lang": lang})
         return reply(s(lang, "lang_set"))
+
+    if lowered.startswith("/currency"):
+        from .i18n import CURRENCIES, currency_names
+        rest = lowered.split(maxsplit=1)[1] if len(lowered.split(maxsplit=1)) > 1 else ""
+        codes = [c.strip() for c in rest.replace(";", ",").split(",") if c.strip()]
+        bad = [c for c in codes if c not in CURRENCIES]
+        if bad:
+            return reply(s(lang, "currency_bad").format(
+                value=", ".join(sorted(CURRENCIES))))
+        if not codes:
+            return reply(s(lang, "currency_bad").format(
+                value=", ".join(sorted(CURRENCIES))))
+        bag.update_settings({"currencies": codes})
+        return reply(s(lang, "currency_set").format(value=currency_names(codes, lang)))
 
     if lowered.startswith("/sent"):
         names = bag.sent_names_list()

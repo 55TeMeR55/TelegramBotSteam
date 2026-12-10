@@ -3,6 +3,7 @@
 import re
 from datetime import datetime, timezone
 
+from .i18n import detect_media
 from .steamapi import clean
 
 YEAR_RE = re.compile(r"(19|20)\d{2}")
@@ -118,6 +119,9 @@ def classify(appid: int, data: dict, cfg: dict, today_year: int,
     year = parse_release_year(data)
     keyword_hit = any(word.lower() in lowered for word in cfg.get("remaster_keywords", []))
 
+    if not cfg.get("notify_media", True) and detect_media(name, cfg.get("media_words")):
+        return None
+
     kinds = []
     if year is not None and year <= int(cfg.get("old_max_year", 2013)) and cfg.get("notify_old", True):
         kinds.append("old")
@@ -140,6 +144,7 @@ def classify(appid: int, data: dict, cfg: dict, today_year: int,
         "released_str": (data.get("release_date") or {}).get("date"),
         "developer": ", ".join(data.get("developers") or []) or None,
         "publisher": ", ".join(data.get("publishers") or []) or None,
+        "website": data.get("website") or None,
         "steam_tags": matched_tags,
         "blurb": clean(data.get("short_description") or data.get("about_the_game") or "")[:280],
     }

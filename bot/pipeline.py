@@ -6,10 +6,13 @@ import time
 from .commands import handle
 from .filters import classify, classify_card, current_year, price_info
 from .crypto import decrypt
+from .gog import catalog_page as gog_page, normalize as gog_normalize
 from .i18n import t
-from .messages import app_message, news_message, onboarding_message, removal_message
+from .messages import (app_message, menu_message, news_message, onboarding_message,
+                       removal_message)
 from .owned import full_wishlist, owned_games, steam_id, wishlist_ids
 from .release import release_year
+from .steamapi import clean
 from .wishlist import load_csv, stopgame_page
 
 log = logging.getLogger("steambot")
@@ -142,7 +145,63 @@ def seed_lists(bag, cfg: dict, steam) -> None:
         bag.pop_watch_seed(appid)
 
 
-def annotate(hits: list, bag, steam, today_year: int, budget: int, lang: str = "en") -> list:
+def gog_sync(state, steam, cfg: dict) -> None:
+    """Порции каталога GOG в общий кэш названий (для значка «есть и в GOG»)."""
+    if state.gog_done():
+        return
+    pages = int(cfg.get("gog_pages_per_run", 5))
+    offset = state.gog_offset()
+    fetched = 0
+    for _ in range(pages):
+        titles, total = gog_page(steam.session, offset)
+        if not titles:
+            state.set_gog_done(True)
+            break
+        state.gog_add(gog_normalize(name) for name in titles)
+        offset += len(titles)
+        fetched += len(titles)
+        if total and offset >= total:
+            state.set_gog_done(True)
+            break
+    state.set_gog_offset(offset)
+    if fetched:
+        log.info("GOG catalog: +%d titles (offset %d, done %s)",
+                 fetched, offset, state.gog_done())
+
+
+def localize_ru(hits: list, steam, budget: int) -> None:
+    """Для русских пользователей: жанры и описание из русской версии Steam.
+
+    Если русской версии нет, описание остаётся английским и добавляется пометка.
+    """
+    appids = [h["appid"] for h in hits][:budget]
+    if not appids:
+        return
+    ru_details = steam.get_localized(appids, "russian")
+    by_appid = {h["appid"]: h for h in hits}
+    for appid, data in ru_details.items():
+        info = by_appid.get(appid)
+        if not info:
+            continue
+        genres = [g if isinstance(g, str) else (g.get("description") or "")
+                  for g in data.get("genres") or []]
+        genres = [g for g in genres if g]
+        if genres:
+            info["genres"] = genres
+        blurb = clean(data.get("short_description") or data.get("about_the_game") or "")
+        if blurb:
+            info["blurb"] = blurb[:280]
+            info["blurb_note"] = False
+        else:
+            info["blurb_note"] = True
+    # игр без русской версии описание остаётся английским — помечаем
+    for info in hits:
+        if info["appid"] not in ru_details and info.get("blurb"):
+            info["blurb_note"] = True
+
+
+def annotate(hits: list, bag, steam, today_year: int, budget: int, lang: str = "en",
+             gog_titles: set | None = None) -> list:
     """Пометки списков и год оригинального релиза из Википедии."""
     steam_wl = bag.steam_wishlist()
     sg_wl = bag.sg_wishlist()
@@ -157,6 +216,8 @@ def annotate(hits: list, bag, steam, today_year: int, budget: int, lang: str = "
             badges.append(t(lang, "badge_library"))
         if appid in sg_wl:
             badges.append(t(lang, "badge_sg"))
+        if gog_titles and gog_normalize(info["name"]) in gog_titles:
+            badges.append(t(lang, "badge_gog"))
         info["badges"] = badges
 
         if budget > 0 and info.get("year") is not None:
@@ -168,7 +229,7 @@ def annotate(hits: list, bag, steam, today_year: int, budget: int, lang: str = "
 
 
 def send_hits(hits: list, bag, cfg: dict, notifier, chat_id, dry_run: bool,
-              lang: str = "en", steam_session=None) -> int:
+              lang: str = "en", steam_session=None, currencies: list | None = None) -> int:
     """Сообщаем только о новых играх, старые — первыми."""
     fresh = [h for h in hits if h["appid"] not in bag.sent()]
     ordered = sorted(fresh, key=lambda h: (h.get("year") or 9999, h["appid"]))
@@ -177,14 +238,16 @@ def send_hits(hits: list, bag, cfg: dict, notifier, chat_id, dry_run: bool,
 
     if dry_run:
         for info in ordered[:limit]:
-            log.info("[dry-run] %s", app_message(info, lang, steam_session).replace("\n", " | "))
+            log.info("[dry-run] %s",
+                     app_message(info, lang, steam_session, currencies).replace("\n", " | "))
         return 0
 
     for index, info in enumerate(ordered):
         if sent >= limit:
             bag.push_pending([h["appid"] for h in ordered[index:]])
             break
-        message_id = notifier.send(chat_id, app_message(info, lang, steam_session),
+        message_id = notifier.send(chat_id,
+                                   app_message(info, lang, steam_session, currencies),
                                    photo_url=info.get("header_image"))
         if message_id:
             bag.mark_seen([info["appid"]])
@@ -324,13 +387,18 @@ def run_cycle(cfg: dict, state, steam, notifier, dry_run: bool = False) -> dict:
     cards = crawl_round(cfg, state, steam)
     summary["cards"] = len(cards)
 
+    # 2b. каталог GOG порциями (значок «есть и в GOG»)
+    if not dry_run:
+        gog_sync(state, steam, cfg)
+
     # 3. кандидатов по всем пользователям проверяем один раз
     candidate_ids = set()
     per_user = {}
     for chat_id, bag in bags.items():
         user_cfg = merged(cfg, bag.settings())
         if not dry_run and not bag.data.get("onboarded"):
-            notifier.send(chat_id, onboarding_message())
+            menu_text, keyboard = menu_message(bag.settings())
+            notifier.send(chat_id, menu_text, reply_markup=keyboard)
             bag.data["onboarded"] = True
         seen = bag.seen()
         hits_ids = {card["appid"] for card in cards
@@ -344,6 +412,7 @@ def run_cycle(cfg: dict, state, steam, notifier, dry_run: bool = False) -> dict:
     tags_by_appid = {card["appid"]: card.get("tag_ids") for card in cards}
 
     # 4. сообщения каждому
+    gog_titles = state.gog_titles() if not dry_run else set()
     for chat_id, bag in bags.items():
         user_cfg = merged(cfg, bag.settings())
         lang = bag.settings().get("lang", "en")
@@ -354,8 +423,13 @@ def run_cycle(cfg: dict, state, steam, notifier, dry_run: bool = False) -> dict:
             info = classify(appid, details[appid], user_cfg, today_year, tags_by_appid.get(appid))
             if info:
                 hits.append(info)
-        annotate(hits, bag, steam, today_year, int(user_cfg.get("wiki_per_run", 40)), lang)
-        sent = send_hits(hits, bag, user_cfg, notifier, chat_id, dry_run, lang, steam.session)
+        if lang == "ru" and hits and not dry_run:
+            localize_ru(hits, steam, int(user_cfg.get("ru_localize_per_run", 30)))
+        annotate(hits, bag, steam, today_year, int(user_cfg.get("wiki_per_run", 40)), lang,
+                 gog_titles)
+        currencies = bag.settings().get("currencies") or None
+        sent = send_hits(hits, bag, user_cfg, notifier, chat_id, dry_run, lang,
+                         steam.session, currencies)
         summary["sent"] += sent
         summary["hits"] += len(hits)
 

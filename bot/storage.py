@@ -50,6 +50,9 @@ def bag_defaults() -> dict:
         "onboarded": False,
         "msg_ids": [],
         "sent_names": [],
+        "gog_titles": [],
+        "gog_offset": 0,
+        "gog_done": False,
     }
 
 
@@ -113,6 +116,17 @@ class Bag:
 
     def msg_ids(self) -> list:
         return [int(i) for i in self.data.get("msg_ids", [])]
+
+    def gog_titles(self) -> set:
+        return set(self.data.get("gog_titles", []))
+
+    def add_gog_titles(self, titles) -> None:
+        known = set(self.data.get("gog_titles", []))
+        known.update(titles)
+        self.data["gog_titles"] = sorted(known)
+
+    def in_gog(self, title: str) -> bool:
+        return title in self.gog_titles()
 
     def clear_msg_ids(self) -> None:
         self.data["msg_ids"] = []
@@ -204,6 +218,9 @@ def _empty() -> dict:
         "update_offset": 0,      # последний обработанный update id
         "sent_total": 0,
         "last_run": None,
+        "gog_titles_b64": "",    # кэш названий каталога GOG (gzip+base64)
+        "gog_offset": 0,
+        "gog_done": False,
     }
 
 
@@ -267,6 +284,31 @@ class StateStore:
         raw = self.data.get("users", {}).get(str(chat_id))
         if raw:
             raw["active"] = False
+
+    # --- каталог GOG ------------------------------------------------------
+    def gog_titles(self) -> set:
+        blob = self.data.get("gog_titles_b64", "")
+        if not blob:
+            return set()
+        return set(gzip.decompress(base64.b64decode(blob)).decode().split("\n"))
+
+    def gog_add(self, titles) -> None:
+        known = self.gog_titles()
+        known.update(t for t in titles if t)
+        text = "\n".join(sorted(known))
+        self.data["gog_titles_b64"] = base64.b64encode(gzip.compress(text.encode())).decode()
+
+    def gog_offset(self) -> int:
+        return int(self.data.get("gog_offset", 0))
+
+    def set_gog_offset(self, offset: int) -> None:
+        self.data["gog_offset"] = int(offset)
+
+    def gog_done(self) -> bool:
+        return bool(self.data.get("gog_done", False))
+
+    def set_gog_done(self, done: bool) -> None:
+        self.data["gog_done"] = bool(done)
 
     # --- служба -----------------------------------------------------------
     def update_offset(self) -> int:
