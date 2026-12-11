@@ -16,11 +16,11 @@ def normalize(title: str) -> str:
 
 
 def catalog_page(session, offset: int, limit: int = 100) -> tuple:
-    """Страница каталога: (названия, total). API иногда отдаёт список вместо dict."""
+    """Страница каталога: (названия, total). API листает параметром page, не offset."""
     try:
         response = session.get(CATALOG_URL,
-                               params={"limit": limit, "offset": offset,
-                                       "order": "title"}, timeout=60)
+                               params={"limit": limit,
+                                       "page": offset // limit + 1}, timeout=60)
         payload = response.json()
     except Exception:
         return [], 0
